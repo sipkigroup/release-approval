@@ -4,9 +4,9 @@
 # The job needs `permissions: id-token: write` (the GitHub OIDC token says which repository, ref and commit asks; the server takes
 # those facts from the token only). Default is refusal: denied, expired, no decision in time, or a receipt that does not verify
 # against the same files -> this step fails, so a publish step after it does not run.
-# action.yml is at the root of this repository: $GITHUB_ACTION_PATH is the root, release_approval.py sits next to this file.
+# release_approval.py sits next to this file ($GITHUB_ACTION_PATH).
 name: Deus Witness release approval
-description: "Ask a person to approve these exact files (SHA-256) with a passkey; wait; verify the signed receipt; keep it as an artifact."
+description: "A person approves the exact release files with a passkey before you publish. You keep a signed receipt to check offline."
 branding:
   icon: shield
   color: gray-dark
@@ -109,6 +109,7 @@ runs:
         DW_TRUST_HEAD: ${{ inputs.trust-head }}
         DW_TSA_ROOTS: ${{ inputs.tsa-roots }}
         DW_OUT: ${{ inputs.receipt-dir }}
+        DW_ARTIFACT_NAME: ${{ inputs.artifact-name }}
         DW_VERIFIER: ${{ steps.client.outputs.verifier }}
       # inputs reach the script only through env: no ${{ }} inside the script text (no injection through an input)
       run: python3 "$GITHUB_ACTION_PATH/release_approval.py"

@@ -1,34 +1,67 @@
-# Deus Witness release approval (GitHub Action)
+# Deus Witness release approval
 
-Your release workflow stops before it publishes. A person on your approver list opens a link, sees the exact files (SHA-256 and
-size), version, repository, commit and destination, and approves or denies with a passkey (Touch ID / Face ID). Only after an
-approval does the step get a signed receipt, check it against the same files, keep it as a build artifact and let the publish
-step run. Anything else (denied, no answer in time, a receipt that does not match the files) fails the step, so nothing is published.
+**A person approves the exact files before your workflow publishes them. You keep a signed receipt.**
 
-No secrets to create: GitHub itself tells Witness which repository, ref and commit is asking (an OIDC token, see
-[Inputs](#inputs)).
+Your release workflow stops before the publish step. A person on your approver list opens a link and sees what is about to go
+out: every file with its SHA-256 and size, the version, the repository, the commit and the destination. They approve with
+Touch ID or Face ID on their passkey, or deny. Only after an approval does the step get a signed receipt, check it against the
+same files, keep it as a build artifact and let the publish step run. Denied, no answer in time, or a receipt that does not match
+the files: the step fails, and the publish step does not run.
+
+```yaml
+- uses: sipkigroup/release-approval@<FULL-COMMIT-SHA>   # v1.0.0
+  with:
+    files: dist/*
+    destination: pypi:YOUR-PACKAGE
+    agent: ${{ vars.DW_AGENT }}
+    owner-kid: ${{ vars.DW_OWNER_KID }}
+```
+
+- **Private repositories on any GitHub plan.** It is a step in your workflow; it needs no environment protection rules.
+- **No secrets to create.** The job needs `id-token: write`. GitHub's OIDC token tells the server which repository, ref and
+  commit is asking.
+- **The approval names the files, not only the run.** A file changed, added or renamed after the approval is refused by the
+  step; the example publish job checks the receipt once more right before it uploads.
+- **A receipt that leaves GitHub with the release.** It is a file. Whoever you give it to checks it offline with the open
+  verifier, against the published files and the approver key fingerprint you gave them: `RESULT: VALID` or
+  `RESULT: INVALID <reason>`.
+- **Open format.** The receipt format, the verification rules and 58 test vectors are published in the
+  [specification](https://github.com/sipkigroup/witness/blob/main/contract/release/SPEC.md); the verifier is Apache-2.0.
+
+Destinations: `pypi:`, `github-releases:`, `ghcr:`, `npm:`. Run end to end so far with `github-releases:` (see
+[Tested so far](#tested-so-far)).
+
+It is a step in your workflow file, so whoever can edit the workflow can remove it: keep that file under review. What the
+receipt shows and what it does not is listed in [What it does not prove](#what-it-does-not-prove). Comparing with GitHub
+required reviewers or GitLab deployment approvals? See [the comparison](https://witness.sipkigroup.com/compare/release-approval.html).
+
+Setup needs one passkey and no secrets: [Quick start](#quick-start).
 
 ## Quick start
 
 **1. Make your list of approvers.** Sign in to [witness.sipkigroup.com](https://witness.sipkigroup.com) with a passkey (new
 account: `/signup.html`) and open [`/approvers.html`](https://witness.sipkigroup.com/approvers.html).
-- Pick the *agent* your workflow will use. An agent is the identity your CI signs in as; if you have none, the page links to the
-  Dashboard (Advanced → Add an agent, any name, e.g. `release-ci`). Its id looks like `ag_...`.
-- Type the repository as `OWNER/REPO`. The page links to its two numbers on GitHub (repository id and owner id); the list is tied to
-  those numbers, so a renamed or re-created repository gets no approvals.
+- The *agent* is the name your workflow signs in as (its id looks like `ag_...`). If you have none, press **Create the CI agent**
+  on that page: one tap, no key to copy (GitHub signs your workflow in with its OIDC token).
+- Type the repository as `OWNER/REPO` and its two numbers, repository id and owner id. The list is tied to those numbers, so a
+  renamed or re-created repository gets no approvals. For a private repository, with the GitHub CLI signed in:
+  `gh api repos/OWNER/REPO --jq '.id, .owner.id'` (first line: repository id, second: owner id). Once your workflow has asked
+  (its first run is refused while no list exists), the page lists the repository under **Repositories that asked** with
+  **Use these numbers**: check that the name is yours before you sign.
 - Press **Add me as an approver** and confirm with your passkey. Until a list is signed, every release request from this repository
   is refused.
 
-**2. Copy the workflow step.** Section 4 of the same page shows the step with your `agent` and `owner-kid` (the public ID of your
-signing passkey, not a secret) already filled in. Type your files and destination, press **Copy workflow step**, and paste it into
-the job that publishes, right before the publish step. Replace `<FULL-COMMIT-SHA>` in its `uses:` line with the full commit SHA of
+**2. Copy the workflow.** Section 3 of the same page shows the whole workflow file (or, one tap away, the step only) with your
+`agent` and `owner-kid` (the public ID of your signing passkey, not a secret) already filled in. Type your files and destination,
+copy it, and save it as `.github/workflows/release.yml` (the step goes into the job that publishes, right before the publish step). Replace `<FULL-COMMIT-SHA>` in its `uses:` line with the full commit SHA of
 a release ([how](#pin-the-full-commit-sha)). The job needs `permissions:` with `id-token: write` and `contents: read`
 (a job-level `permissions:` block sets everything it does not name to none, and `actions/checkout` needs `contents: read`).
 
-**3. Release.** Push a tag (e.g. `v1.2.0`). Everyone on the approver list gets a phone notification (if turned on) and a message in the channels
-set up (Telegram, Slack, e-mail), and the release is listed on their Dashboard under **Releases waiting for you**. The step also prints
-the link in its log at once (`Approve or deny this release ...`); the job summary (**Release approval needed**) appears when the step ends. Open the link, check what is shown, press Approve and confirm with Touch ID / Face ID (Deny needs no passkey). The job
-continues within seconds; the receipt is uploaded as the artifact `release-receipt`.
+**3. Release.** Push a tag (e.g. `v1.2.0`). The release is listed on the Dashboard of everyone on the approver list under
+**Releases waiting for you**, and the step prints the link in its log at once (`Approve or deny this release ...`); the job summary
+(**Release approval needed**) appears when the step ends. Open the link, check what is shown, press Approve and confirm with
+Touch ID / Face ID (Deny needs no passkey). The job continues within seconds; the receipt is uploaded as the artifact
+`release-receipt`. The log and the job summary then list the steps to check the receipt yourself.
 
 > Where `uses:` points: `sipkigroup/release-approval@<FULL-COMMIT-SHA>`, the full 40-character commit SHA of a release,
 > taken from the release page (see [Pin the full commit SHA](#pin-the-full-commit-sha)). Not `@v1`: a tag can be moved.
@@ -40,7 +73,9 @@ continues within seconds; the receipt is uploaded as the artifact `release-recei
 ## Full example (GitHub-hosted runners, PyPI)
 
 Build, approve and publish in three jobs. The publish job runs only if `approve` succeeded, and checks the receipt again against the
-files it is about to upload. Set two repository variables: `DW_AGENT` and `DW_OWNER_KID` (both from `/approvers.html`).
+files it is about to upload. Set two repository variables: `DW_AGENT` and `DW_OWNER_KID` (both from `/approvers.html`). This file
+as written has not been run end to end yet: our runs used the same approve and check steps and published to a GitHub Release (see
+[Tested so far](#tested-so-far)).
 
 ```yaml
 name: publish
@@ -144,8 +179,9 @@ same name. To upgrade, repeat with the new release and read its notes first.
 
 1. The step hashes the files, gets a GitHub OIDC token for `<server>/agents/<agent>`, and sends the request with a fresh random
    `nonce` (16 bytes). The server takes repository, ref and commit from the token only.
-2. The job summary shows **Approve or deny ra_...** (a link to `<server>/release/<rid>`), the version, destination and every file
-   with its SHA-256 and size, and the time after which nothing is published.
+2. The step prints the link (`<server>/release/<rid>`) in its log at once, and the release is listed on the approvers' Dashboard.
+   When the step ends, the job summary shows the same link, the version, destination and every file with its SHA-256 and size,
+   and the time after which nothing is published.
 3. The approval page shows the release (repository, commit, files, destination, time left, who may approve). Approve needs Touch ID
    / Face ID; Deny needs nothing. Each release needs one approval from anyone on the list.
 4. The step polls every 5 seconds. On approval it takes the receipt once (the request becomes `used`), checks it, writes it and
@@ -206,6 +242,9 @@ deus-witness-verify-release ra_XXXXXXXXXXXXXXXX.dwr --owner-kid=<kid> \
   --ref=refs/tags/v1.2.0 --sha=<commit> --version=1.2.0 --dest=pypi:YOUR-PACKAGE -- your_package-1.2.0.tar.gz your_package-1.2.0-py3-none-any.whl
 ```
 
+The simplest way: after you press Approve, the release page shows the whole command, with the anchor (the approver list your passkey
+signed into the approval) already in place, and the install line. The job log and summary say the same steps in words.
+
 Replace the anchor placeholder (`--trust-head=<hash>|--owner-kid=<kid>`) with the value you pinned yourself; do not take it from
 `<rid>.json`. The check runs offline. The last line is `RESULT: VALID` (exit 0), `RESULT: INVALID <reason>` (exit 1) or
 `RESULT: NOT PROVEN` (exit 3: no anchor given, so who signed is not established). Facts you leave out are printed as "not compared".
@@ -251,11 +290,21 @@ in the Deus Witness repository.
 
 ## Tested so far
 
-On 22.12.2026, on github.com with a real OIDC token (private repository, self-hosted runner), against a Deus Witness server run
-locally (not witness.sipkigroup.com) and with a virtual passkey (not a real Touch ID / Face ID): an approved run ended green with
-`RESULT: VALID` and the receipt uploaded; a denied run failed with `denied by the person`, no artifact; the receipt checked again
-offline was `VALID`, and `INVALID` with a changed file, another nonce, another `trust-head`, a seen rid or another repository id. Not
-yet run on GitHub-hosted runners, with a time-stamp authority, or through to an actual publish.
+On 22 December 2026, on github.com, GitHub-hosted runners (`ubuntu-latest`), the hosted server witness.sipkigroup.com, the
+verifier installed from PyPI (deus-witness 0.2.122), a private repository:
+
+- approved: the receipt was checked `RESULT: VALID` 2 seconds after the decision, the publish job checked it
+  again and published two files and the receipt to a GitHub Release;
+- denied: the job failed 4 seconds after the decision, nothing was published, no receipt artifact;
+- nobody decided (ttl 900): the job failed after the ttl, nothing was published;
+- the receipt checked offline: `VALID`, and `INVALID` with a changed file, another nonce, a reused request id, another
+  repository id and another approver key, each with its own reason.
+
+The approver in these runs was an automated browser with a virtual passkey. The action ran from a copy inside the test
+repository (`uses: ./...`), not yet by the address `sipkigroup/release-approval@<FULL-COMMIT-SHA>`. The approver took the link
+from a helper step of the test workflow: while the step waited, GitHub's API showed the link nowhere (the Dashboard listing
+came later and has not run on the hosted server yet). Earlier the same day the same flow ran on a self-hosted runner against a
+local server. Not run yet: a publish to PyPI, npm or ghcr, and a time-stamp authority (`tsa-roots`).
 
 ## Reporting a vulnerability
 

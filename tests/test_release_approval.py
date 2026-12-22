@@ -23,7 +23,7 @@ _spec.loader.exec_module(ra)
 ENV_KEYS = ("GITHUB_ACTIONS", "GITHUB_REF", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "GITHUB_REPOSITORY", "GITHUB_REPOSITORY_ID",
             "GITHUB_REPOSITORY_OWNER_ID", "GITHUB_SHA", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
             "DW_FILES", "DW_DEST", "DW_SERVER", "DW_AGENT", "DW_VERSION", "DW_TTL", "DW_OWNER_KID", "DW_TRUST_HEAD", "DW_TSA_ROOTS",
-            "DW_OUT", "DW_VERIFIER", "DW_ALLOW_HTTP", "DW_AUDIENCE", "DW_WAIT", "DW_POLL_INTERVAL")
+            "DW_OUT", "DW_VERIFIER", "DW_ALLOW_HTTP", "DW_AUDIENCE", "DW_WAIT", "DW_POLL_INTERVAL", "DW_ARTIFACT_NAME", "GITHUB_RUN_ID")
 KID = "ab" * 32
 
 
@@ -234,6 +234,57 @@ class RefusedBeforeSending(Base):
         code, out = self.run_main()
         self.assertEqual(code, ra.EXIT_ERROR)          # http:// refused before anything is sent
         self.assertIn("https://", out)
+
+
+class HowToCheck(Base):
+    """The steps printed after an approval: where the receipt is, where the checker comes from, where the anchor comes from."""
+
+    def test_steps_name_the_artifact_and_the_run(self):
+        os.environ.update({"DW_ARTIFACT_NAME": "my receipt", "GITHUB_RUN_ID": "51124616584"})
+        steps = ra.how_to_check("ra_AAAAAAAAAAAAAAAA")
+        self.assertEqual(len(steps), 4)
+        self.assertIn("gh run download 51124616584 -n 'my receipt'", steps[0])
+        self.assertIn("ra_AAAAAAAAAAAAAAAA.dwr", steps[0])
+        self.assertIn("pip install 'deus-witness>=0.2.122'", steps[2])
+        self.assertIn("not from this log", steps[3])
+        self.assertTrue(steps[3].rstrip().endswith("`RESULT: VALID`."))
+
+    def test_defaults_without_a_run_id(self):
+        steps = ra.how_to_check("ra_AAAAAAAAAAAAAAAA")
+        self.assertIn("release-receipt", steps[0])
+        self.assertIn("the run page, Artifacts", steps[0])
+        os.environ["GITHUB_RUN_ID"] = "1; rm -rf /"          # not a number: not put into a command
+        self.assertIn("the run page, Artifacts", ra.how_to_check("ra_AAAAAAAAAAAAAAAA")[0])
+
+
+class PublicText(unittest.TestCase):
+    """What a reader of this repository sees: no notes of the people who wrote it, no file that is not here."""
+    NOTES = r"r0[0-9]{3}|brief [0-9]|Fable|PLAN-|ROBOT|day [0-9]|live run|svod|/Users/|Vault|open-server-ci|examples/release-approval|[\u0400-\u04ff]"
+
+    def files(self):
+        for d, dirs, names in os.walk(ROOT):
+            dirs[:] = [x for x in dirs if x not in (".git", "__pycache__")]
+            for n in names:
+                if n.endswith((".py", ".yml", ".md")) or n in ("NOTICE", ".gitignore"):
+                    yield os.path.join(d, n)
+
+    def test_no_internal_notes(self):
+        import re
+        for p in self.files():
+            if os.path.basename(p) == "test_release_approval.py":
+                continue                      # this test names the patterns it looks for
+            with open(p, encoding="utf-8") as f:
+                for i, line in enumerate(f, 1):
+                    self.assertIsNone(re.search(self.NOTES, line), "%s:%d: %s" % (os.path.relpath(p, ROOT), i, line.strip()))
+
+    def test_readme_links_to_files_of_this_repository(self):
+        import re
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            text = f.read()
+        for target in re.findall(r"\]\(([^)#:]+)\)", text):
+            self.assertTrue(os.path.exists(os.path.join(ROOT, target)), target)
+        self.assertIn("uses: sipkigroup/release-approval@<FULL-COMMIT-SHA>", text)
+        self.assertFalse("Advanced → Add an agent" in text, "stale: the page has Create the CI agent")
 
 
 if __name__ == "__main__":

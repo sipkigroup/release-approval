@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""r0676 day 6 (PLAN-B-FABLE-2112 2.3): the CI side of dw-release-approval-2 (contract/release/SPEC.md), run by action.yml.
+"""The CI side of the Deus Witness release approval (request dw-release-approval-2, receipt dw-release-receipt-2), run by action.yml.
 
   hash the files -> GitHub OIDC token (audience <server>/agents/<agent>) -> POST /v1/release/request -> the approval link in the job
   summary -> poll GET /v1/release/request/<rid> no longer than the deadline -> approved: claim (single use) -> the receipt, checked by
@@ -10,7 +10,8 @@ Default is refusal: denied, expired, the deadline passed, a receipt that does no
 signer than --owner-kid, another commit ...), any error -> exit != 0 and no receipt file.
 Exit: 0 approved and verified | 1 refused (denied / expired / deadline / receipt INVALID or NOT PROVEN) | 2 error (usage, network,
 server answer). Standard library only; the only other program is the verifier of the deus-witness client.
-The poll token is a secret of this run: masked in the log, never printed, never written."""
+The poll token is a secret of this run: masked in the log, never printed, never written.
+SPEC n below = section n of the specification of dw-release-approval-2 (contract/release/SPEC.md of Deus Witness)."""
 import argparse
 import base64
 import glob
@@ -90,7 +91,7 @@ def files_of(patterns):
         if not hit:
             raise Fail(EXIT_ERROR, "no file matches %r" % pat)
         paths += [p for p in hit if os.path.isfile(p)]
-    if len(set(paths)) > MAX_FILES:                      # day 8: count before hashing (a pattern that matches a million files)
+    if len(set(paths)) > MAX_FILES:                      # count before hashing (a pattern that matches a million files)
         raise Fail(EXIT_ERROR, "1..%d files to approve, the patterns match %d" % (MAX_FILES, len(set(paths))))
     out, seen = [], {}
     for p in paths:
@@ -193,8 +194,8 @@ def verifier_cmd(given):
 
 def run_facts(dest, version, nonce):
     """The facts of THIS run as options of deus-witness-verify-release, in one order: the check of this step and the command written
-    next to the receipt for a later auditor (live run B, 22.12: the nonce was nowhere, so nobody could bind the approval to the run
-    independently of the server). The nonce is not a secret: it is inside the signed payload of the receipt (SPEC 3, 7 item 15)."""
+    next to the receipt for a later auditor (without the nonce nobody can bind the approval to the run independently of the
+    server). The nonce is not a secret: it is inside the signed payload of the receipt (SPEC 3, 7 item 15)."""
     facts = [("--nonce", nonce)]
     for k, env in (("--repo", "GITHUB_REPOSITORY"), ("--repo-id", "GITHUB_REPOSITORY_ID"),
                    ("--repo-owner-id", "GITHUB_REPOSITORY_OWNER_ID"), ("--ref", "GITHUB_REF"), ("--sha", "GITHUB_SHA")):
@@ -249,7 +250,7 @@ def run(a):
     for f in files:
         log("  %s  %s  %d" % (f["sha256"], f["name"], f["size"]))
 
-    nonce = secrets.token_hex(16)        # day 8: the approval must carry THIS run's nonce (a server cannot hand back another approval)
+    nonce = secrets.token_hex(16)        # the approval must carry THIS run's nonce (a server cannot hand back another approval)
     ids = (os.environ.get("GITHUB_REPOSITORY_ID") or "-", os.environ.get("GITHUB_REPOSITORY_OWNER_ID") or "-")
     log("nonce of this run: %s (not a secret: it is signed into the receipt; give it as --nonce to check the receipt later)" % nonce)
     output("nonce", nonce)
@@ -257,13 +258,13 @@ def run(a):
     tok = oidc_token("%s/agents/%s" % ((a.audience or server).rstrip("/"), a.agent))      # the agent-scoped audience
     body = {"oidc_token": tok, "agent": a.agent, "version": version, "dest": dest, "ttl": a.ttl, "nonce": nonce,
             "artifacts": [{k: f[k] for k in ("name", "sha256", "size")} for f in files]}
-    for attempt in range(RATE_TRIES):       # r0677: 429 RELEASE_RATE says when (retry_after): wait that long, a few times, then refuse
+    for attempt in range(RATE_TRIES):       # 429 RELEASE_RATE says when (retry_after): wait that long, a few times, then refuse
         st, j = http("POST", server + "/v1/release/request", body)
         if st != 429 or attempt == RATE_TRIES - 1:
             break
         wait = j.get("retry_after") if isinstance(j, dict) else None
         wait = wait if isinstance(wait, int) and not isinstance(wait, bool) and wait > 0 else 30
-        if wait > RATE_WAIT_MAX:            # Fable 22.12: the agent's hourly allowance can say up to an hour: refuse now, not after 4 min
+        if wait > RATE_WAIT_MAX:            # the agent's hourly allowance can say up to an hour: refuse now, not after minutes of waiting
             raise Fail(EXIT_ERROR, "release request refused: the server asks to wait %d s, more than %d s this step waits (%s). "
                                    "Run the job again later." % (wait, RATE_WAIT_MAX, err_text(st, j)))
         log("the server asks to slow down (429): trying again in %d s (try %d of %d)" % (wait, attempt + 2, RATE_TRIES))
@@ -273,14 +274,14 @@ def run(a):
         raise Fail(EXIT_ERROR, "release request refused: %s" % err_text(st, j))
     rid, poll, link, exp = j["rid"], j["poll_token"], j["approve_url"], j.get("exp")
     mask(poll)
-    if not _RID.fullmatch(rid):                 # day 8: it becomes a path (out/<rid>.dwr) and a line of GITHUB_OUTPUT
+    if not _RID.fullmatch(rid):                 # it becomes a path (out/<rid>.dwr) and a line of GITHUB_OUTPUT
         raise Fail(EXIT_ERROR, "the server's rid is not ra_ + 16 base32 characters: %r" % rid[:64])
     if not re.fullmatch(r"https://[\x21-\x7e]{1,500}", link) and not (a.allow_http and re.fullmatch(r"http://[\x21-\x7e]{1,500}", link)):
         raise Fail(EXIT_ERROR, "the server's approval link is not an https URL")
     if "(" in link or ")" in link or "]" in link:
         raise Fail(EXIT_ERROR, "the server's approval link has characters that would break the job summary")
     output("rid", rid)
-    # r0677 svod (brief 147): GitHub renders the job summary only AFTER this step ends, and the step waits for the person: the link must
+    # GitHub renders the job summary only AFTER this step ends, and the step waits for the person: the link must
     # be in the log, which GitHub streams while the step runs (one plain line, the first thing said after the request)
     log("Approve or deny this release (Deus Witness, passkey): %s" % esc(link))
     annotate("notice", "release %s %s -> %s:%s waits for approval: %s" % (rid, version, dest["registry"], dest["name"], link))
@@ -333,13 +334,13 @@ def run(a):
     tmp = os.path.join(a.out, ".%s.dwr.unverified" % rid)
     with open(tmp, "wb") as f:
         f.write(raw)
-    at = int(time.time())      # r0677 svod (brief 147, H3): the moment this step checks the receipt -- inside the payload's window
+    at = int(time.time())      # the moment this step checks the receipt -- inside the payload's window
     code, out = verify(verifier_cmd(a.verifier), tmp, a, files, dest, version, nonce, at)
     last = out.strip().splitlines()[-1] if out.strip() else ""
     if code == 0 and last == "RESULT: VALID":
-        # day 8 (race): the files are hashed again AFTER the verifier read them, by the same patterns: a file changed or added
+        # a race: the files are hashed again AFTER the verifier read them, by the same patterns: a file changed or added
         # meanwhile (another step, a process left running) refuses. After this step ends nothing here can watch the files: the
-        # publish step must read the same paths, and checks the receipt again (examples/release-approval/publish.yml).
+        # publish step must read the same paths, and checks the receipt again (as the full example in the README does).
         try:
             again = files_of(a.files)
         except Fail as f:
@@ -355,7 +356,7 @@ def run(a):
     os.replace(tmp, final)
     facts = run_facts(dest, version, nonce)
     # the anchor stays a placeholder: it must come out of band (SPEC 7 item 8), not from a file this run wrote.
-    # --at (brief 147, H3): the time this step checked it; without it an auditor's clock after the ttl says RELEASE_EXPIRED on a lawful receipt
+    # --at: the time this step checked it; without it an auditor's clock after the ttl says RELEASE_EXPIRED on a lawful receipt
     check = " ".join([shlex.quote("deus-witness-verify-release"), shlex.quote(os.path.basename(final)), "--trust-head=<hash>|--owner-kid=<kid>",
                       "--at=%d" % at] + [shlex.quote("%s=%s" % kv) for kv in facts] + ["--"] + [shlex.quote(x["name"]) for x in files])
     fd = dict(facts)
@@ -367,12 +368,32 @@ def run(a):
                    "artifacts": [{k: x[k] for k in ("name", "sha256", "size")} for x in files],
                    "at": at, "check": check}, f, indent=1)
     output("receipt", final)
+    steps = how_to_check(rid)
     summary(["", "**Approved and verified** (rid `%s`, signer kid `%s`). Receipt: `%s`." % (rid, rc.get("signer_kid"), final), "",
              "This run: nonce `%s`, repository id `%s`, owner id `%s`. To check the receipt later, the full command is `check` in `%s.json` "
-             "next to it (and in the log)." % ((nonce,) + ids + (rid,))])
+             "next to it (and in the log)." % ((nonce,) + ids + (rid,)), "", "**Next: check the receipt yourself**", ""] +
+            ["%d. %s" % (i + 1, x) for i, x in enumerate(steps)])
     log("check later (the anchor from out of band, not from this run): %s" % esc(check))
+    log("next, to check the receipt yourself:")
+    for i, x in enumerate(steps):
+        log("  %d. %s" % (i + 1, esc(x.replace("`", ""))))
     log("approved and verified: %s" % final)
     return EXIT_OK
+
+
+def how_to_check(rid):
+    """What to do with `check`, in words: where the receipt is, where the checker comes from, what replaces the anchor
+    placeholder. The anchor stays the person's own: from their approvers page (or the release page after
+    Approve), never from this run, whose workflow file anyone with write access can edit."""
+    art = os.environ.get("DW_ARTIFACT_NAME") or "release-receipt"
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    get = "gh run download %s -n %s" % (run_id, shlex.quote(art)) if run_id.isdigit() else "the run page, Artifacts"
+    return ["Download the artifact `%s` of this run (`%s`): it holds `%s.dwr` and `%s.json`." % (art, get, rid, rid),
+            "Put the published files next to `%s.dwr`, under the same names." % rid,
+            "Install the checker once: `python3 -m venv dw && dw/bin/pip install 'deus-witness>=0.2.122'`.",
+            "Run `check` with `dw/bin/` in front; replace `--trust-head=<hash>|--owner-kid=<kid>` with `--owner-kid=` your passkey's "
+            "owner-kid as shown on your approvers page (or `--trust-head=` the list fingerprint there). Take it from that page, not from "
+            "this log. The release page shows the whole command after you approve. The last line must be `RESULT: VALID`."]
 
 
 def parser():
