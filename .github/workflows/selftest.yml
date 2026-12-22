@@ -1,0 +1,60 @@
+# Self-test of this action without a Deus Witness server: lint of action.yml, the script compiles, unit tests of its input handling,
+# and one run of the action itself (uses: ./) that must refuse, because this job does not grant `id-token: write`.
+# The exchange with a real server and the receipt check are tested in the Deus Witness repository.
+name: selftest
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      # the action runs the runner's own python3 (no setup-python), so the tests do too
+      - name: Compile
+        run: python3 -m py_compile release_approval.py tests/*.py
+      - name: Unit tests and lint of action.yml
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --disable-pip-version-check pyyaml==6.0.2
+          "$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -v
+      - name: The script answers --help
+        run: python3 release_approval.py --help
+
+      # the action itself, end to end up to the point where it needs GitHub's OIDC token: it must stop there
+      - name: A verifier stub on PATH (the client step then installs nothing)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" dist
+          printf '#!/bin/sh\necho "RESULT: INVALID stub"\nexit 1\n' > "$RUNNER_TEMP/bin/deus-witness-verify-release"
+          chmod +x "$RUNNER_TEMP/bin/deus-witness-verify-release"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo selftest > dist/selftest.txt
+      - id: dw
+        name: The action without id-token permission
+        continue-on-error: true
+        uses: ./
+        with:
+          files: dist/*
+          destination: pypi:selftest
+          agent: ag_selftest
+          owner-kid: abababababababababababababababababababababababababababababababab
+          version: 0.0.0
+          artifact-name: selftest-receipt
+      - name: It refused, before any receipt
+        env:
+          OUTCOME: ${{ steps.dw.outcome }}
+          NONCE: ${{ steps.dw.outputs.nonce }}
+          RECEIPT: ${{ steps.dw.outputs.receipt }}
+        run: |
+          test "$OUTCOME" = failure
+          echo "$NONCE" | grep -Eq '^[0-9a-f]{32}$'
+          test -z "$RECEIPT"
+          test ! -e release-receipt

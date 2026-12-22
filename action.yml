@@ -1,0 +1,123 @@
+# Deus Witness release approval: a person approves this release with a passkey before anything is published.
+# Protocol: request format dw-release-approval-2, receipt format dw-release-receipt-2.
+#
+# The job needs `permissions: id-token: write` (the GitHub OIDC token says which repository, ref and commit asks; the server takes
+# those facts from the token only). Default is refusal: denied, expired, no decision in time, or a receipt that does not verify
+# against the same files -> this step fails, so a publish step after it does not run.
+# action.yml is at the root of this repository: $GITHUB_ACTION_PATH is the root, release_approval.py sits next to this file.
+name: Deus Witness release approval
+description: "Ask a person to approve these exact files (SHA-256) with a passkey; wait; verify the signed receipt; keep it as an artifact."
+branding:
+  icon: shield
+  color: gray-dark
+inputs:
+  files:
+    description: Files to approve, glob patterns separated by spaces or new lines (e.g. dist/*). Exactly these files may be published.
+    required: true
+  destination:
+    description: "Where they go, REGISTRY:NAME: pypi:<package> | github-releases:<owner/repo> | ghcr:<owner/image> | npm:<package>"
+    required: true
+  agent:
+    description: The Deus Witness agent id of this repository's CI (ag_...). The OIDC audience is <server>/agents/<agent>.
+    required: true
+  owner-kid:
+    description: Thumbprint (64 hex) of the passkey whose approval you accept, pinned out of band (several, space separated). This or trust-head is required.
+    required: false
+    default: ""
+  server:
+    description: Deus Witness server.
+    required: false
+    default: https://witness.sipkigroup.com
+  version:
+    description: "The version the destination will show (default: the tag without a leading v)."
+    required: false
+    default: ""
+  ttl:
+    description: Lifetime of the request and the longest wait for a decision, seconds (60..86400).
+    required: false
+    default: "3600"
+  trust-head:
+    description: SHA-256 (hex) of a version of the signed registry of approvers you pinned out of band (any version of the chain); later versions count only when the members before signed them. This or owner-kid is required.
+    required: false
+    default: ""
+  tsa-roots:
+    description: Optional TSA root certificate file(s) you trust (PEM/DER, space separated). With them the RFC 3161 token in the receipt decides revocation in time.
+    required: false
+    default: ""
+  receipt-dir:
+    description: Where the verified receipt is written.
+    required: false
+    default: release-receipt
+  artifact-name:
+    description: Name of the uploaded receipt artifact.
+    required: false
+    default: release-receipt
+  client:
+    description: "What to pip-install for deus-witness-verify-release, into a private venv of this job: a requirement (deus-witness>=X) or the path of a wheel in your repository (e.g. ci/deus_witness-0.2.122-py3-none-any.whl). With tsa-roots add the verify extra (deus-witness[verify]). Skipped if the command is already on PATH."
+    required: false
+    default: deus-witness
+outputs:
+  rid:
+    description: The release request id (ra_...).
+    value: ${{ steps.approve.outputs.rid }}
+  status:
+    description: "approved | denied | expired | used | deadline"
+    value: ${{ steps.approve.outputs.status }}
+  receipt:
+    description: "Path of the verified receipt (dw-release-receipt-2, CBOR)."
+    value: ${{ steps.approve.outputs.receipt }}
+  nonce:
+    description: "This run's nonce (32 hex, not a secret: it is signed into the receipt). Check the receipt later with --nonce=<it>."
+    value: ${{ steps.approve.outputs.nonce }}
+runs:
+  using: composite
+  steps:
+    - name: Deus Witness client (the verifier)
+      id: client
+      shell: bash
+      env:
+        DW_CLIENT: ${{ inputs.client }}
+      # a private venv: no PEP 668 refusal of a system Python (Homebrew, Debian), nothing left in the runner's own Python. The
+      # verifier's path goes to the next step as a step output (not through PATH): the step that checks uses exactly this one.
+      run: |
+        if v="$(command -v deus-witness-verify-release)"; then
+          echo "verifier already on PATH: $v"
+        else
+          venv="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dw-client.XXXXXX")"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install --quiet --disable-pip-version-check "$DW_CLIENT"
+          v="$venv/bin/deus-witness-verify-release"
+          if [ ! -x "$v" ]; then
+            echo "::error::the input client installed no deus-witness-verify-release (an older deus-witness): give the input client a newer version (deus-witness>=0.2.122) or the path of a wheel"
+            exit 2
+          fi
+          echo "verifier: $v"
+          "$venv/bin/python" -m pip list --format=freeze --disable-pip-version-check 2>/dev/null | grep -i '^deus-witness==' || true
+        fi
+        python3 -c 'import shlex, sys; print("verifier=" + shlex.quote(sys.argv[1]))' "$v" >> "$GITHUB_OUTPUT"
+    - name: Approval by a person, then the receipt checked against the files
+      id: approve
+      shell: bash
+      env:
+        DW_FILES: ${{ inputs.files }}
+        DW_DEST: ${{ inputs.destination }}
+        DW_AGENT: ${{ inputs.agent }}
+        DW_OWNER_KID: ${{ inputs.owner-kid }}
+        DW_SERVER: ${{ inputs.server }}
+        DW_VERSION: ${{ inputs.version }}
+        DW_TTL: ${{ inputs.ttl }}
+        DW_TRUST_HEAD: ${{ inputs.trust-head }}
+        DW_TSA_ROOTS: ${{ inputs.tsa-roots }}
+        DW_OUT: ${{ inputs.receipt-dir }}
+        DW_VERIFIER: ${{ steps.client.outputs.verifier }}
+      # inputs reach the script only through env: no ${{ }} inside the script text (no injection through an input)
+      run: python3 "$GITHUB_ACTION_PATH/release_approval.py"
+    - name: Keep the receipt
+      if: success()
+      # pinned by commit SHA (the tag is for people); this SHA ran green on GitHub-hosted runners on 18.11 and 21.11.2026.
+      # it runs on a recent Node: a self-hosted runner should be up to date.
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.receipt-dir }}
+        if-no-files-found: error
