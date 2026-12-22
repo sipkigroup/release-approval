@@ -138,6 +138,18 @@ def version_of(given):
 RATE_TRIES, RATE_WAIT_MAX = 3, 120      # POST /v1/release/request on 429: at most 3 tries, each wait capped at 2 minutes
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib follows a redirect and sends the Authorization header along, to any host. The poll token (the right
+    to take this run's receipt) and the runner's OIDC request token go only to the address they were meant for: a 3xx is an answer
+    like any other, and no answer this step accepts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def http(method, url, body=None, bearer=None, timeout=30):
     """-> (status, json or None). Network errors raise Fail(EXIT_ERROR)."""
     data = json.dumps(body).encode() if body is not None else None
@@ -147,7 +159,7 @@ def http(method, url, body=None, bearer=None, timeout=30):
     if bearer:
         req.add_header("Authorization", "Bearer " + bearer)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _OPENER.open(req, timeout=timeout) as r:
             st, raw = r.status, r.read(MAX_ANSWER + 1)
     except urllib.error.HTTPError as e:
         st, raw = e.code, e.read(MAX_ANSWER + 1)
@@ -232,6 +244,12 @@ def summary(lines):
     env_file("GITHUB_STEP_SUMMARY", "\n".join(lines) + "\n")
 
 
+def span(s):
+    """Text for a code span of the job summary (markdown). A backtick would end the span and let what follows be
+    rendered (a link under "Release approval needed"): a version is a tag name or an input, a file name comes from the build."""
+    return str(s).replace("`", "'")
+
+
 def run(a):
     if not a.owner_kid and not a.trust_head:
         raise Fail(EXIT_ERROR, "owner-kid or trust-head: the anchor, pinned out of band (the passkey thumbprint you accept, or the "
@@ -278,6 +296,11 @@ def run(a):
         raise Fail(EXIT_ERROR, "the server's rid is not ra_ + 16 base32 characters: %r" % rid[:64])
     if not re.fullmatch(r"https://[\x21-\x7e]{1,500}", link) and not (a.allow_http and re.fullmatch(r"http://[\x21-\x7e]{1,500}", link)):
         raise Fail(EXIT_ERROR, "the server's approval link is not an https URL")
+    # The link is the server's word and goes to a person from GitHub's own page. It is the approval page of THIS
+    # request on the origin the OIDC audience names (what the server builds: <origin>/release/<rid>) or nothing is shown: not another
+    # host, not another request, not a page with parameters. The refused link is not printed.
+    if link != "%s/release/%s" % ((a.audience or server).rstrip("/"), rid):
+        raise Fail(EXIT_ERROR, "the server's approval link is not this server's page of %s: nothing is shown, nobody is asked" % rid)
     if "(" in link or ")" in link or "]" in link:
         raise Fail(EXIT_ERROR, "the server's approval link has characters that would break the job summary")
     output("rid", rid)
@@ -286,8 +309,8 @@ def run(a):
     log("Approve or deny this release (Deus Witness, passkey): %s" % esc(link))
     annotate("notice", "release %s %s -> %s:%s waits for approval: %s" % (rid, version, dest["registry"], dest["name"], link))
     summary(["### Release approval needed", "", "**[Approve or deny %s](%s)** (Deus Witness, passkey)" % (rid, link), "",
-             "Version `%s` -> `%s:%s`, %d file(s):" % (version, dest["registry"], dest["name"], len(files)), ""] +
-            ["- `%s` sha256 `%s` (%d bytes)" % (f["name"], f["sha256"], f["size"]) for f in files] +
+             "Version `%s` -> `%s:%s`, %d file(s):" % (span(version), span(dest["registry"]), span(dest["name"]), len(files)), ""] +
+            ["- `%s` sha256 `%s` (%d bytes)" % (span(f["name"]), f["sha256"], f["size"]) for f in files] +
             ["", "This run: nonce `%s`, repository id `%s`, owner id `%s` (the approval must carry this nonce)." % ((nonce,) + ids)] +
             ["", "Nothing is published unless it is approved before %s." %
              (time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(exp)) if isinstance(exp, int) else "the deadline")])
@@ -348,6 +371,12 @@ def run(a):
         if again is None or [(x["name"], x["sha256"], x["size"]) for x in again] != [(x["name"], x["sha256"], x["size"]) for x in files]:
             code, last = 1, "RESULT: INVALID FILES_CHANGED"
             log("the files changed while the receipt was being checked%s" % ("" if again is not None else ": " + why))
+    # Who signed is what the verifier read in the signed envelope (its line "signer: kid <64 hex>"), never the
+    # server's JSON beside the receipt: that named any kid, in any words, in the summary and in <rid>.json
+    m = re.search(r"^signer: kid ([0-9a-f]{64}) ", out, re.M)
+    signer = m.group(1) if m else None
+    reg_hash = rc.get("registry_sha256")       # the server's word (not checked here): kept only when it reads as a hash; never an anchor
+    reg_hash = reg_hash if isinstance(reg_hash, str) and re.fullmatch(r"[0-9a-f]{64}", reg_hash) else None
     if code != 0 or last != "RESULT: VALID":
         os.unlink(tmp)
         summary(["", "**Refused: the receipt does not verify** (`%s`). Nothing may be published." % (last or "exit %d" % code)])
@@ -361,15 +390,15 @@ def run(a):
                       "--at=%d" % at] + [shlex.quote("%s=%s" % kv) for kv in facts] + ["--"] + [shlex.quote(x["name"]) for x in files])
     fd = dict(facts)
     with open(os.path.join(a.out, "%s.json" % rid), "w", encoding="utf-8") as f:
-        json.dump({"rid": rid, "receipt": os.path.basename(final), "signer_kid": rc.get("signer_kid"),
-                   "registry_sha256": rc.get("registry_sha256"), "version": version, "dest": dest,
+        json.dump({"rid": rid, "receipt": os.path.basename(final), "signer_kid": signer,
+                   "registry_sha256": reg_hash, "version": version, "dest": dest,
                    "nonce": nonce, "repo": fd.get("--repo"), "repo_id": fd.get("--repo-id"), "repo_owner_id": fd.get("--repo-owner-id"),
                    "ref": fd.get("--ref"), "sha": fd.get("--sha"),
                    "artifacts": [{k: x[k] for k in ("name", "sha256", "size")} for x in files],
                    "at": at, "check": check}, f, indent=1)
     output("receipt", final)
     steps = how_to_check(rid)
-    summary(["", "**Approved and verified** (rid `%s`, signer kid `%s`). Receipt: `%s`." % (rid, rc.get("signer_kid"), final), "",
+    summary(["", "**Approved and verified** (rid `%s`, signer kid `%s`). Receipt: `%s`." % (rid, signer or "see the log", span(final)), "",
              "This run: nonce `%s`, repository id `%s`, owner id `%s`. To check the receipt later, the full command is `check` in `%s.json` "
              "next to it (and in the log)." % ((nonce,) + ids + (rid,)), "", "**Next: check the receipt yourself**", ""] +
             ["%d. %s" % (i + 1, x) for i, x in enumerate(steps)])
@@ -398,22 +427,24 @@ def how_to_check(rid):
 
 def parser():
     p = argparse.ArgumentParser(prog="release_approval.py", description=__doc__.split("\n\n")[0])
+    # The inputs of action.yml arrive as DW_* set by the step itself (never inherited from the job: an earlier step's
+    # $GITHUB_ENV cannot switch on http, change the audience or the waits); the old names without INPUT_ are not read
     e = os.environ.get
     p.add_argument("--files", default=e("DW_FILES", ""), help="patterns, e.g. 'dist/*'")
     p.add_argument("--dest", default=e("DW_DEST", ""), help="REGISTRY:NAME (pypi:pkg, github-releases:owner/repo, ghcr:owner/image)")
     p.add_argument("--server", default=e("DW_SERVER") or "https://witness.sipkigroup.com")
     p.add_argument("--agent", default=e("DW_AGENT", ""))
-    p.add_argument("--audience", default=e("DW_AUDIENCE", ""), help="the server's origin, if not --server (default: --server)")
+    p.add_argument("--audience", default=e("DW_INPUT_AUDIENCE", ""), help="the server's origin, if not --server (default: --server)")
     p.add_argument("--version", default=e("DW_VERSION", ""))
     p.add_argument("--ttl", type=int, default=int(e("DW_TTL") or 3600), help="the approval's lifetime and the longest wait, seconds")
-    p.add_argument("--wait", type=int, default=int(e("DW_WAIT") or 0), help="wait at most this long (default: ttl)")
-    p.add_argument("--poll-interval", type=float, default=float(e("DW_POLL_INTERVAL") or 5))
+    p.add_argument("--wait", type=int, default=int(e("DW_INPUT_WAIT") or 0), help="wait at most this long (default: ttl)")
+    p.add_argument("--poll-interval", type=float, default=float(e("DW_INPUT_POLL_INTERVAL") or 5))
     p.add_argument("--owner-kid", action="append", default=None)
     p.add_argument("--trust-head", default=e("DW_TRUST_HEAD", ""))
     p.add_argument("--tsa-roots", action="append", default=None, help="TSA root certificate file(s) you trust (approval-2, optional)")
     p.add_argument("--out", default=e("DW_OUT") or "release-receipt")
     p.add_argument("--verifier", default=e("DW_VERIFIER", ""), help="command of deus-witness-verify-release")
-    p.add_argument("--allow-http", action="store_true", default=e("DW_ALLOW_HTTP") == "1")
+    p.add_argument("--allow-http", action="store_true", default=e("DW_INPUT_ALLOW_HTTP") == "true")
     return p
 
 

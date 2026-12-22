@@ -53,9 +53,25 @@ inputs:
     required: false
     default: release-receipt
   client:
-    description: "What to pip-install for deus-witness-verify-release, into a private venv of this job: a requirement (deus-witness>=X) or the path of a wheel in your repository (e.g. ci/deus_witness-0.2.122-py3-none-any.whl). With tsa-roots add the verify extra (deus-witness[verify]). Skipped if the command is already on PATH."
+    description: "Where deus-witness-verify-release comes from, into a private venv of this job. Empty (default): requirements-verify.txt of this Action, deus-witness 0.2.122 and every package it pulls by exact version and SHA-256 (pip --require-hashes --only-binary :all:). Or the path of a deus-witness wheel kept in your repository (e.g. ci/deus_witness-0.2.123-py3-none-any.whl): the wheel as is, what it needs from the same hashed list. A requirement (deus-witness>=X) is refused: it would install code nobody pinned. Skipped if the command is already on PATH."
     required: false
-    default: deus-witness
+    default: ""
+  audience:
+    description: The server's origin as the OIDC audience names it (<audience>/agents/<agent>), when it is not the input server (a server behind another address). Default the input server.
+    required: false
+    default: ""
+  allow-http:
+    description: "true only for a local test server over http://; anything else refuses a server that is not https://."
+    required: false
+    default: "false"
+  wait:
+    description: Wait for a decision at most this long, seconds (0 = the ttl).
+    required: false
+    default: "0"
+  poll-interval:
+    description: Seconds between two questions to the server while waiting.
+    required: false
+    default: "5"
 outputs:
   rid:
     description: The release request id (ra_...).
@@ -79,20 +95,38 @@ runs:
         DW_CLIENT: ${{ inputs.client }}
       # a private venv: no PEP 668 refusal of a system Python (Homebrew, Debian), nothing left in the runner's own Python. The
       # verifier's path goes to the next step as a step output (not through PATH): the step that checks uses exactly this one.
+      # Never an unpinned `pip install deus-witness` in a job with id-token: write. The default is the Action's own lock
+      # (every file by SHA-256, wheels only: no build step runs); a wheel of your repository goes in as is (--no-deps) and what it needs
+      # comes from the same lock, by hash.
       run: |
         if v="$(command -v deus-witness-verify-release)"; then
           echo "verifier already on PATH: $v"
         else
+          lock="$GITHUB_ACTION_PATH/requirements-verify.txt"
           venv="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dw-client.XXXXXX")"
+          if [ -n "$DW_CLIENT" ] && { [ "${DW_CLIENT%.whl}" = "$DW_CLIENT" ] || [ ! -f "$DW_CLIENT" ]; }; then
+            echo "::error::input client: leave it empty (deus-witness pinned by hashes in this Action) or give the path of a .whl file in your repository; a requirement such as deus-witness>=X would install code nobody pinned, in a job that can get OIDC tokens"
+            exit 2
+          fi
           python3 -m venv "$venv"
-          "$venv/bin/python" -m pip install --quiet --disable-pip-version-check "$DW_CLIENT"
+          py="$venv/bin/python"
+          if [ -z "$DW_CLIENT" ]; then
+            "$py" -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$GITHUB_ACTION_PATH/requirements-verify.txt"
+          else
+            "$py" -m pip install --quiet --disable-pip-version-check --no-deps -- "$DW_CLIENT"
+            if ! "$py" -m pip check >/dev/null 2>&1; then
+              awk '/^[^ #]/ { skip = ($0 ~ /^deus-witness[=[]/) } !skip' "$lock" > "$venv/deps.txt"
+              "$py" -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$venv/deps.txt"
+              "$py" -m pip check
+            fi
+          fi
           v="$venv/bin/deus-witness-verify-release"
           if [ ! -x "$v" ]; then
-            echo "::error::the input client installed no deus-witness-verify-release (an older deus-witness): give the input client a newer version (deus-witness>=0.2.122) or the path of a wheel"
+            echo "::error::the input client installed no deus-witness-verify-release (an older deus-witness): leave client empty or give a wheel of deus-witness 0.2.122 or newer"
             exit 2
           fi
           echo "verifier: $v"
-          "$venv/bin/python" -m pip list --format=freeze --disable-pip-version-check 2>/dev/null | grep -i '^deus-witness==' || true
+          "$py" -m pip list --format=freeze --disable-pip-version-check 2>/dev/null | grep -i '^deus-witness==' || true
         fi
         python3 -c 'import shlex, sys; print("verifier=" + shlex.quote(sys.argv[1]))' "$v" >> "$GITHUB_OUTPUT"
     - name: Approval by a person, then the receipt checked against the files
@@ -111,7 +145,12 @@ runs:
         DW_OUT: ${{ inputs.receipt-dir }}
         DW_ARTIFACT_NAME: ${{ inputs.artifact-name }}
         DW_VERIFIER: ${{ steps.client.outputs.verifier }}
-      # inputs reach the script only through env: no ${{ }} inside the script text (no injection through an input)
+        DW_INPUT_AUDIENCE: ${{ inputs.audience }}
+        DW_INPUT_ALLOW_HTTP: ${{ inputs.allow-http }}
+        DW_INPUT_WAIT: ${{ inputs.wait }}
+        DW_INPUT_POLL_INTERVAL: ${{ inputs.poll-interval }}
+      # inputs reach the script only through env: no ${{ }} inside the script text (no injection through an input). Every DW_*
+      # name the script reads is set here, so none is inherited from the job (an earlier step's $GITHUB_ENV)
       run: python3 "$GITHUB_ACTION_PATH/release_approval.py"
     - name: Keep the receipt
       if: success()
