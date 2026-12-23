@@ -18,19 +18,28 @@ public or private repository, on any GitHub plan.
 on: { push: { tags: ["v*"] } }
 permissions: {}
 jobs:
+  build:                                                 # your build: no power to publish, no OIDC token
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - run: make dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with: { name: dist, path: dist/ }
   release:
+    needs: build
     runs-on: ubuntu-latest
     permissions: { contents: write, id-token: write }    # id-token: GitHub tells Witness who asks
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
-      - run: make dist                                   # your build
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+        with: { name: dist, path: dist/ }
       - uses: sipkigroup/release-approval@12ee110cba59b775742ab782c085c29dad885454   # the full commit SHA from the release page
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
           agent: ${{ vars.DW_AGENT }}                    # both from /approvers.html: repository variables (below)
           owner-kid: ${{ vars.DW_OWNER_KID }}
-      - run: gh release create "$GITHUB_REF_NAME" dist/*  # runs only after an approval
+      - run: gh release create "$GITHUB_REF_NAME" dist/* release-receipt/* --repo "$GITHUB_REPOSITORY"   # only after an approval
         env: { GH_TOKEN: "${{ github.token }}" }
 ```
 
@@ -39,7 +48,8 @@ provenance) or that they are safe. It depends on our server for every new approv
 and nothing is published). Receipts you hold check offline with an Apache-2.0 verifier.
 Details: [What it does not prove](#what-it-does-not-prove), [THREAT-MODEL.md](THREAT-MODEL.md).
 
-Run end to end so far with `github-releases:` (see [Tested so far](#tested-so-far)); `pypi:`, `npm:` and `ghcr:` are accepted but not
+Run end to end so far with `github-releases:` (see [Tested so far](#tested-so-far)) and once with `ghcr:` (a private package, see
+[Works with](#works-with-goreleaser-semantic-release-changesets-release-please-ghcr)); `pypi:` and `npm:` are accepted but not
 yet run against a real registry. The first run of a new repository fails on purpose (exit 4) until you sign your approver list
 ([Quick start](#quick-start)).
 
@@ -112,9 +122,9 @@ GitHub Release: `github-releases:OWNER/REPO`, and the file then ends with `gh re
 save it as `.github/workflows/release.yml` (the step alone goes into the job that
 publishes, right before the publish step). The page fills in the full commit SHA of a release of this action in its
 `uses:` line ([how to check it](#pin-the-full-commit-sha)); the same workflow is in
-[Full example (GitHub Releases)](#full-example-github-releases). The approve job needs
+[Full example (GitHub Releases)](#full-example-github-releases). The job with the step needs
 `permissions:` with `id-token: write`; add `contents: read` only if that job checks out your repository (a job-level
-`permissions:` block sets everything it does not name to none, and `actions/checkout` needs `contents: read`). A publish job that
+`permissions:` block sets everything it does not name to none, and `actions/checkout` needs `contents: read`). A job that
 makes a GitHub Release needs `contents: write`.
 
 Using the README's examples instead of the page's file? They read `vars.DW_AGENT` and `vars.DW_OWNER_KID`: create both on GitHub
@@ -155,8 +165,9 @@ steps to check the receipt yourself.
 
 ## Full example (GitHub Releases)
 
-The workflow file of `/approvers.html` for `github-releases:`, as a whole: build, approve, publish. Both jobs name the Action by
-the full commit SHA of a release ([Pin the full commit SHA](#pin-the-full-commit-sha)). Replace `make dist` with your build.
+The workflow file of `/approvers.html` for `github-releases:`, as a whole: two jobs. `build` runs your build and nothing else;
+`release` asks for the approval and, only if the step verified the receipt against the files, makes the GitHub Release. The Action is
+named by the full commit SHA of a release ([Pin the full commit SHA](#pin-the-full-commit-sha)). Replace `make dist` with your build.
 
 ```yaml
 name: release
@@ -180,71 +191,38 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  approve:
+  release:
     needs: build
     runs-on: ubuntu-latest
     permissions:
       id-token: write          # GitHub's OIDC token names this repository, ref and commit to Deus Witness
-    outputs:
-      rid: ${{ steps.dw.outputs.rid }}
-      nonce: ${{ steps.dw.outputs.nonce }}
+      contents: write          # gh release create
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: dist
           path: dist/
-      - id: dw
-        uses: sipkigroup/release-approval@12ee110cba59b775742ab782c085c29dad885454   # the release you picked (Pin the full commit SHA)
+      - uses: sipkigroup/release-approval@12ee110cba59b775742ab782c085c29dad885454   # the release you picked (Pin the full commit SHA)
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
           agent: ${{ vars.DW_AGENT }}
           owner-kid: ${{ vars.DW_OWNER_KID }}
-
-  publish:
-    needs: approve
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write          # gh release create
-    steps:
-      - name: The verifier's hashed lock, from the Action's own repository at the same commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
-        with:
-          repository: sipkigroup/release-approval
-          ref: 12ee110cba59b775742ab782c085c29dad885454      # the same full commit SHA as in the approve job
-          path: dw-action      # must stay inside the workspace
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
-        with:
-          name: dist
-          path: dist/
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
-        with:
-          name: release-receipt
-          path: release-receipt/
-      - name: The receipt still matches the files about to be uploaded
-        env:
-          RID: ${{ needs.approve.outputs.rid }}
-          NONCE: ${{ needs.approve.outputs.nonce }}
-          OWNER_KID: ${{ vars.DW_OWNER_KID }}
-        shell: bash
-        run: |
-          t="$RUNNER_TEMP" b=bin
-          if [ "$RUNNER_OS" = Windows ]; then t="$(cygpath -u "$RUNNER_TEMP")" b=Scripts; fi
-          py=python3; "$py" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null || py=python
-          "$py" -m venv "$RUNNER_TEMP/dw"
-          "$t/dw/$b/python" -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$GITHUB_WORKSPACE/dw-action/requirements-verify.txt"
-          "$t/dw/$b/deus-witness-verify-release" "release-receipt/$RID.dwr" --owner-kid="$OWNER_KID" --nonce="$NONCE" \
-            --repo="$GITHUB_REPOSITORY" --repo-id="$GITHUB_REPOSITORY_ID" --repo-owner-id="$GITHUB_REPOSITORY_OWNER_ID" \
-            --ref="$GITHUB_REF" --sha="$GITHUB_SHA" --version="${GITHUB_REF_NAME#v}" --dest="github-releases:$GITHUB_REPOSITORY" -- dist/*
-      - run: gh release create "$GITHUB_REF_NAME" dist/* release-receipt/* --repo "$GITHUB_REPOSITORY"   # only if the check above passed
+      - run: gh release create "$GITHUB_REF_NAME" dist/* release-receipt/* --repo "$GITHUB_REPOSITORY"   # only if approved and verified
         env:
           GH_TOKEN: ${{ github.token }}
 ```
 
-The publish job does not check out your repository, so `gh release create` is told which repository with
-`--repo "$GITHUB_REPOSITORY"` and signs in with `GH_TOKEN` (the job's own token, `contents: write`). Without `--repo` it stops with
-`fatal: not a git repository` right after the check said `RESULT: VALID`, and nothing is released.
+Why two jobs and not one: your build's code (and everything it installs) never runs in the job that holds `id-token: write` and
+`contents: write`, so it cannot ask for an approval of other files or make a release by itself. Why the release is made in the same job
+as the approval: the step checks the receipt against `dist/*` right before it ends and hashes the files once more after that check;
+the next step uploads those same paths, and nothing but the step's own upload of the receipt artifact runs in between (no checkout, no
+code of yours). The receipt (`release-receipt/<rid>.dwr` and `<rid>.json`) goes into the Release next to the files, so anybody can
+check it later.
+
+The job does not check out your repository, so `gh release create` is told which repository with `--repo "$GITHUB_REPOSITORY"` and
+signs in with `GH_TOKEN` (the job's own token, `contents: write`). Without `--repo` it stops with `fatal: not a git repository`, and
+nothing is released.
 
 The download step (`download-artifact`, v4) prints a yellow notice on every run ("Node.js 20 is deprecated"); it is a notice, the
 step works. Pin a newer release by its full commit SHA if you prefer; our runs so far used v4.
@@ -255,7 +233,8 @@ Build, approve and publish in three jobs. The publish job runs only if `approve`
 files it is about to upload. Set two repository variables: `DW_AGENT` and `DW_OWNER_KID` (both from `/approvers.html`; how: Quick
 start, step 2).
 
-The same jobs for a GitHub Release: [Full example (GitHub Releases)](#full-example-github-releases).
+A GitHub Release needs only two jobs (the approval and the release in one): [Full example (GitHub Releases)](#full-example-github-releases).
+PyPI keeps a publish job of its own: the trusted publisher is bound to its `environment:` (Quick start, step 3).
 
 ```yaml
 name: publish
@@ -455,6 +434,33 @@ The result must equal `<digest>`. Put `image-manifest.json` in the step's `files
 and `deus-witness-verify-release` print `image digest sha256:<64 hex>` next to a file whose name ends in `manifest.json` (or is
 `manifest`, or ends in `.manifest`): compare it with the digest GHCR shows for the image. The receipt itself does not change.
 
+The commands above read the manifest of an image that is already in the registry, so the image (untagged, by digest) is there before
+anyone approved it. To push nothing before the approval, build to an archive and approve the manifest inside it: the `ghcr.io` row
+below.
+
+## Works with goreleaser, semantic-release, changesets, release-please, ghcr
+
+The step approves files. It fits a release tool once building and publishing are two steps: **build, approve those files, check
+the receipt, publish the same bytes**. A tool that builds and publishes in one command (plain `goreleaser release`,
+semantic-release with a build in `prepareCmd`, `changeset publish`, `docker/build-push-action` with `push: true`) leaves nothing
+to approve in between: put before it, the step says nothing about the bytes that get published. The recipes below split the two.
+
+Each row was run on 23 December 2026 in a private repository of ours, on `ubuntu-latest`, with v1.0.3 of this Action against the
+hosted server; the approver was our automated browser with a virtual passkey. In each: approved, `RESULT: VALID`, published;
+and with one approved file changed in the publish job, `INVALID RELEASE_ARTIFACT_HASH` and nothing published.
+
+| Tool (version run) | Recipe that was run | Limits |
+|---|---|---|
+| softprops/action-gh-release v3.1.0 | As it is: give it the approved files and `release-receipt/*` after the check. | None found. |
+| goreleaser v2.20.7 | Build job: `goreleaser release --clean --skip=publish`. Approve `dist/*.tar.gz` and `dist/checksums.txt`. Publish job: check the receipt, then `gh release create` with those files. | goreleaser does not publish here, so its own publishers (Homebrew, Docker and the rest) are not used. |
+| semantic-release 26.0.3 | Plan job: `semantic-release --dry-run`, where a `verifyReleaseCmd` (`@semantic-release/exec`) writes the next version to a file. Build with that version, approve with `version:`. Publish job: check the receipt, then `semantic-release` for real; `@semantic-release/github` takes `dist/*` and `release-receipt/*` as assets, and the same `verifyReleaseCmd` refuses any version but the approved one. | semantic-release 26.0.3 requires Node ≥ 26.13 (its `engines` field); the run used `actions/setup-node` with `node-version: "26"`. The refusal when a commit lands between the plan and the publish job was not run on a runner. The release notes and the tag are not part of the approval. |
+| changesets (cli 3.2.0, action v2.2.0) | After the "Version Packages" pull request is merged: `npm pack --pack-destination dist`, approve the `.tgz`, check the receipt, then a tag and a GitHub Release with that file. | Run without an upload to npm. With one, the last step would be `npm publish dist/NAME-VERSION.tgz` (the approved bytes), not `changeset publish`, which packs again. |
+| release-please v5.0.4 | `"draft": true` in its config, so it opens the release as a draft. Build, approve, check the receipt, then `gh release upload` and `gh release edit --draft=false`. | The notes and the tag name are not part of the approval (files only). The draft exists before the approval; people with write access see it. |
+| ghcr.io (a private package) | Build job: `docker buildx build --output type=oci,dest=img.tar` (one platform, `--provenance=false --sbom=false`); take the image manifest out of the archive as `image-manifest.json` and approve it with `destination: ghcr:OWNER/IMAGE`. Publish job: take the manifest again **from the archive about to be pushed**, check the receipt over it, `skopeo copy --preserve-digests oci-archive:img.tar docker://ghcr.io/OWNER/IMAGE:TAG`, then compare the digest the registry serves with the approved one. | Nothing reaches the registry before the approval. Run for a single-platform image only. |
+
+In every recipe the check of the receipt and the upload are steps of one job, so the time between them is still open
+([What it does not prove](#what-it-does-not-prove)).
+
 ## When it is not approved
 
 The step fails (exit 1) and the job stops; the publish step after it does not run. The job summary says why:
@@ -552,8 +558,9 @@ run only on Linux (`pypa/gh-action-pypi-publish` is a container action): keep th
   so pinning that origin does not tell the two apart (THREAT-MODEL.md row T9 stays *Open*). It is there for a separate signing page
   on another name, which does not exist. If you want the pin anyway, add `--signing-origin=https://witness.sipkigroup.com` to the
   `deus-witness-verify-release` line of your publish job: a receipt signed on any other origin then stops the publish.
-- **Not what happens after the step.** The publish step must upload the same paths and should check the receipt again right before
-  uploading (the example does); the moment between that check and the upload stays open.
+- **Not what happens after the step.** The publish step must upload the same paths, right after the step in the same job (the
+  GitHub Releases example) or after checking the receipt again in a job of its own (the PyPI example); the moment between the last
+  check and the upload stays open.
 - **Not single use across runs.** The step keeps no list of used approvals. A re-run of a later job (for example `publish`) can reuse
   the receipt of the earlier `approve` job for the same files, version and destination, inside its window (at most 24 h).
 - **Not the runner.** The receipt names repository, ref and commit, not the machine (see [Runners](#runners)).
@@ -562,10 +569,16 @@ run only on Linux (`pypa/gh-action-pypi-publish` is a container action): keep th
   time-stamp. For you that means: `tsa-roots` and `--time-from-token` have nothing to check; a later audit checks the window against
   a time somebody names (`--at`, e.g. the upload time the registry shows); and if a key is revoked later, a verifier that is given
   the revoking list refuses every receipt that key signed, the honest ones from before the revocation included.
-- **Not that an approver still belongs to your team.** Someone removed from your GitHub organization, whose passkey is still on the
-  approvers list, can still approve, and the receipt is valid. The key must be revoked in the list: on `/approvers.html` the
-  account owner presses **Remove…** next to that approver (shown when the list has two or more) and the new version of the list is
-  signed with a passkey. Until that is done, a person who leaves keeps the power to approve.
+- **Not that an approver still belongs to your GitHub organization.** The server does not know your GitHub organization. Someone
+  removed there, but still a member of your team in Deus Witness with a passkey on the approvers list, can still approve, and the
+  receipt is valid. Remove them from the team in Deus Witness too: from then on the server refuses their decisions, withdraws an
+  approval of theirs that no run has collected yet, and proposes a new version of the list with their key revoked. Sign that version
+  (or the account owner presses **Remove…** next to the approver on `/approvers.html`, shown when the list has two or more): with
+  it, a verifier that is given the list refuses their key too.
+- **Not that someone other than the person who started the run approved.** The server does not link a GitHub account to a
+  passkey, so the person who pushed the tag can approve their own release; a maintainer working alone needs exactly that. For a
+  second pair of eyes, let other people than the approvers push `v*` tags (a tag ruleset), or add an `environment:` with required
+  reviewers to the job that publishes.
 
 The full list is section 7 of the [specification](https://witness.sipkigroup.com/dl/spec/release/SPEC.md) (format
 `dw-release-approval-2`, receipt `dw-release-receipt-2`).
@@ -616,7 +629,8 @@ was first run on 23 December, and it did not release (the first bullet).
   another nonce, a reused request id, another repository id and another approver key, each with its own reason; `NOT PROVEN`
   without an anchor.
 
-Not run yet: a publish to PyPI, npm or ghcr, and a time-stamp authority (`tsa-roots`). Denied and expired on `windows-latest`
+Not run yet: a publish to PyPI or npm, and a time-stamp authority (`tsa-roots`). ghcr was run once, for a private package
+(the table in [Works with](#works-with-goreleaser-semantic-release-changesets-release-please-ghcr)). Denied and expired on `windows-latest`
 were not run (the same code waits there).
 
 ## Questions / Stuck?
