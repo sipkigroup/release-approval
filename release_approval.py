@@ -42,9 +42,10 @@ _FILE = re.compile(r"[\x21-\x2e\x30-\x5b\x5d-\x7e]{1,255}")   # SPEC 3 file name
 
 
 class Fail(Exception):
-    def __init__(self, code, msg):
+    def __init__(self, code, msg, net=False):
         super().__init__(msg)
         self.code = code
+        self.net = net          # no answer at all: refused, timed out, no such host (not an answer the server gave)
 
 
 def gh():
@@ -183,8 +184,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def http(method, url, body=None, bearer=None, timeout=30):
-    """-> (status, json or None). Network errors raise Fail(EXIT_ERROR)."""
+NET_TIMEOUT = 30        # seconds one exchange may take (connect + answer): a server that accepts and says nothing ends here
+OUTAGE_MAX = 120        # seconds without an answer in a row that the wait for the decision forgives (a restart, a deploy)
+ISSUES = "https://github.com/sipkigroup/release-approval/issues"
+
+
+def http(method, url, body=None, bearer=None, timeout=NET_TIMEOUT):
+    """-> (status, json or None). Network errors raise Fail(EXIT_ERROR, net=True)."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": UA, "Accept": "application/json"})
     if data is not None:
@@ -197,7 +203,7 @@ def http(method, url, body=None, bearer=None, timeout=30):
     except urllib.error.HTTPError as e:
         st, raw = e.code, e.read(MAX_ANSWER + 1)
     except (urllib.error.URLError, OSError) as e:
-        raise Fail(EXIT_ERROR, "%s %s: %s" % (method, url.split("?")[0], getattr(e, "reason", e)))
+        raise Fail(EXIT_ERROR, "%s %s: %s" % (method, url.split("?")[0], getattr(e, "reason", e) or "timed out"), net=True)
     if len(raw) > MAX_ANSWER:
         raise Fail(EXIT_ERROR, "%s %s: answer longer than %d bytes" % (method, url.split("?")[0], MAX_ANSWER))
     try:
@@ -218,6 +224,17 @@ def oidc_token(audience):
         raise Fail(EXIT_ERROR, "GitHub OIDC token endpoint answered %s" % st)
     mask(j["value"])
     return j["value"]
+
+
+def server_down(server, what, when="", rid=None):
+    """Our server gave no usable answer (no connection, a timeout, a 5xx of it or of its proxy): what happened, that nothing is
+    approved, what to do. The same words go to the log (::error::) and to the job summary."""
+    head = "the Deus Witness server %s cannot be reached%s (%s)." % (server, when, what)
+    tail = ("The release is NOT approved and nothing may be published. Open %s/healthz "
+            "(it answers when the server is up), then run the job again%s. If the server stays down, see %s" %
+            (server, ": it asks the person again" if rid else "", ISSUES))
+    summary(["", "### Deus Witness server cannot be reached", "", "**%s**" % head[0].upper() + head[1:], "", tail])
+    return Fail(EXIT_ERROR, head + " " + tail, net=True)
 
 
 def err_text(st, j):
@@ -342,7 +359,14 @@ def run(a):
         body["show"] = show
     output("version", version)
     for attempt in range(RATE_TRIES):       # 429 RELEASE_RATE says when (retry_after): wait that long, a few times, then refuse
-        st, j = http("POST", server + "/v1/release/request", body)
+        try:
+            st, j = http("POST", server + "/v1/release/request", body)
+        except Fail as f:
+            if not f.net:
+                raise
+            raise server_down(server, str(f))
+        if st >= 500:                       # the server or its proxy is down or restarting (502/503/504 of a proxy carry no JSON)
+            raise server_down(server, "it answered %s: the server or its proxy is down or restarting" % err_text(st, j))
         if st != 429 or attempt == RATE_TRIES - 1:
             break
         wait = j.get("retry_after") if isinstance(j, dict) else None
@@ -398,18 +422,29 @@ def run(a):
     limit = min(a.wait if a.wait else a.ttl, a.ttl) + 5
     if isinstance(exp, int):
         limit = min(limit, max(0, exp - int(time.time())) + 5)
-    status, net_errors, decided = "reserved", 0, None
+    status, net_errors, decided, down_since = "reserved", 0, None, None
     while True:
-        st, j = http("GET", "%s/v1/release/request/%s" % (server, rid), bearer=poll)
+        # no answer, a 5xx or a 429 while the person decides (a restart of the server, a deploy): forgiven up to 10 times in a row
+        # and OUTAGE_MAX seconds; then the step ends with plain words (it did end at the first lost connection up to v1.0.2: a
+        # deploy during the wait made a re-run ask the person again)
+        try:
+            st, j = http("GET", "%s/v1/release/request/%s" % (server, rid), bearer=poll)
+            gone = None
+        except Fail as f:
+            if not f.net:
+                raise
+            st, j, gone = 0, None, str(f)
         if st == 200 and isinstance(j, dict) and j.get("status") in ("reserved", "approved", "denied", "expired", "used"):
-            status, net_errors = j["status"], 0
+            status, net_errors, down_since = j["status"], 0, None
             decided = j.get("decided_at")
             if status != "reserved":
                 break
-        elif st >= 500 or st == 429:
+        elif st == 0 or st >= 500 or st == 429:
             net_errors += 1
-            if net_errors > 10:
-                raise Fail(EXIT_ERROR, "status: %s" % err_text(st, j))
+            down_since = down_since or time.monotonic()
+            if net_errors > 10 or time.monotonic() - down_since > OUTAGE_MAX:
+                raise server_down(server, "%s; %d questions in a row without an answer" % (gone or err_text(st, j), net_errors),
+                                  " while waiting for the decision on %s" % rid, rid)
         else:
             raise Fail(EXIT_ERROR, "status: %s" % err_text(st, j))
         if time.monotonic() - t0 >= limit:
@@ -435,7 +470,12 @@ def run(a):
     # writes the withdrawal then, not at some later Resume).
     paused, blips = False, 0
     while True:
-        st, j = http("POST", "%s/v1/release/request/%s/claim" % (server, rid), bearer=poll)
+        try:
+            st, j = http("POST", "%s/v1/release/request/%s/claim" % (server, rid), bearer=poll)
+        except Fail as f:
+            if not f.net:
+                raise
+            raise server_down(server, str(f), " when taking the approved receipt of %s" % rid, rid)
         frozen = st == 403 and isinstance(j, dict) and j.get("error") == "AGENT_FROZEN"
         if frozen:
             blips = 0

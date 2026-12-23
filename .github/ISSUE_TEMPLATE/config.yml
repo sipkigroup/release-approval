@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Help
+    url: https://witness.sipkigroup.com/help
+    about: Setup, the approvers page and what the messages mean.
+  - name: Support bot (Telegram)
+    url: https://t.me/DeusWitnessBot
+    about: Ask the Deus Witness support bot.
+  - name: Report a vulnerability
+    url: https://github.com/sipkigroup/release-approval/blob/main/SECURITY.md
+    about: Please do not open a public issue for a vulnerability.

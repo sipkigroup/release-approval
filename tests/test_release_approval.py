@@ -236,6 +236,107 @@ class RefusedBeforeSending(Base):
         self.assertIn("https://", out)
 
 
+class ServerDown(Base):
+    """Our server cannot be reached (refused, timed out, a 502/503 of its proxy): the step ends within a bounded time, its words say
+    what happened, that the release is NOT approved, and what to do. No network: the opener is replaced."""
+
+    def setUp(self):
+        super().setUp()
+        self._open, self._tok, self._sleep = ra._OPENER.open, ra.oidc_token, ra.time.sleep
+        ra.oidc_token = lambda audience: "tok"
+        ra.time.sleep = lambda s: None
+        self.calls = []
+        os.environ["GITHUB_STEP_SUMMARY"] = os.path.abspath("summary.md")
+
+    run_main = RefusedBeforeSending.run_main
+    ok_args = RefusedBeforeSending.ok_args
+
+    def tearDown(self):
+        ra._OPENER.open, ra.oidc_token, ra.time.sleep = self._open, self._tok, self._sleep
+        super().tearDown()
+
+    def opener(self, answers):
+        """answers: list of exceptions or (status, json) in order; the last one repeats."""
+        import json as _j
+        import urllib.error as ue
+
+        class R(io.BytesIO):
+            def __init__(s, st, raw):
+                super().__init__(raw)
+                s.status = st
+            def __enter__(s):
+                return s
+            def __exit__(s, *a):
+                return False
+
+        def open_(req, timeout=None):
+            self.calls.append((req.get_method(), req.full_url, timeout))
+            x = answers[min(len(self.calls), len(answers)) - 1]
+            if isinstance(x, BaseException):
+                raise x
+            st, j = x
+            raw = _j.dumps(j).encode() if j is not None else b"<html>502 Bad Gateway</html>"
+            if st >= 400:
+                raise ue.HTTPError(req.full_url, st, "x", {}, io.BytesIO(raw))
+            return R(st, raw)
+        ra._OPENER.open = open_
+
+    def said_plainly(self, out):
+        text = out + (open("summary.md").read() if os.path.exists("summary.md") else "")
+        for w in ("cannot be reached", "NOT approved", "nothing may be published", "/healthz", "run the job again"):
+            self.assertIn(w, text)
+        self.assertIn("cannot be reached", open("summary.md").read())     # the job summary says it too, not only the log
+        self.assertFalse(os.path.exists("release-receipt"))
+
+    def test_refused_connection_said_plainly(self):
+        import urllib.error as ue
+        self.opener([ue.URLError(ConnectionRefusedError(61, "Connection refused"))])
+        code, out = self.run_main(*self.ok_args())
+        self.assertEqual(code, ra.EXIT_ERROR)
+        self.said_plainly(out)
+        self.assertIn("Connection refused", out)
+
+    def test_timeout_bounded_and_said_plainly(self):
+        import socket
+        self.opener([socket.timeout("timed out")])
+        code, out = self.run_main(*self.ok_args())
+        self.assertEqual(code, ra.EXIT_ERROR)
+        self.said_plainly(out)
+        self.assertTrue(all(t is not None and t <= 30 for _, _, t in self.calls))
+
+    def test_502_503_of_the_proxy_said_plainly(self):
+        for st in (502, 503, 504):
+            with self.subTest(st=st):
+                self.calls.clear()
+                if os.path.exists("summary.md"):
+                    os.unlink("summary.md")
+                self.opener([(st, None)])
+                code, out = self.run_main(*self.ok_args())
+                self.assertEqual(code, ra.EXIT_ERROR)
+                self.said_plainly(out)
+                self.assertIn(str(st), out)
+
+    def asked(self):
+        return (200, {"rid": "ra_AAAAAAAAAAAAAAAA", "poll_token": "p", "approve_url": "https://witness.sipkigroup.com/release/ra_AAAAAAAAAAAAAAAA",
+                      "exp": 4102444800})
+
+    def test_one_lost_connection_while_waiting_is_forgiven(self):
+        # a restart of the server (a deploy) while the person decides: one refused connection must not end the wait
+        import urllib.error as ue
+        self.opener([self.asked(), ue.URLError(ConnectionRefusedError(61, "Connection refused")), (200, {"status": "denied"})])
+        code, out = self.run_main(*self.ok_args())
+        self.assertEqual(code, ra.EXIT_REFUSED)           # the decision came through, not a network error
+        self.assertIn("denied", out)
+
+    def test_server_gone_while_waiting_ends_bounded_and_said_plainly(self):
+        import urllib.error as ue
+        self.opener([self.asked(), ue.URLError(ConnectionRefusedError(61, "Connection refused"))])
+        code, out = self.run_main(*self.ok_args())
+        self.assertEqual(code, ra.EXIT_ERROR)
+        self.said_plainly(out)
+        self.assertLessEqual(len(self.calls), 12)          # bounded: the request + at most 11 questions, not the ttl of an hour
+
+
 class HowToCheck(Base):
     """The steps printed after an approval: where the receipt is, where the checker comes from, where the anchor comes from."""
 

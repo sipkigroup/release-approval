@@ -1,0 +1,28 @@
+name: Question
+description: Ask how to set up or use the action, or what a message means.
+title: "Question: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for asking. Faster answers: Help at https://witness.sipkigroup.com/help and the support bot https://t.me/DeusWitnessBot.
+        Never paste a secret, a token or a private key here. A vulnerability goes to SECURITY.md, not to an issue.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: What are you trying to do, and where did you get stuck?
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines of the step (optional)
+      description: The lines around the error, and the request id (ra_...) if there is one.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: The commit or release you use (optional)
+      placeholder: "sipkigroup/release-approval@<SHA>   # v1.0.x"

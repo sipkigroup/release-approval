@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
       - run: make dist                                   # your build
-      - uses: sipkigroup/release-approval@40b12b828ba15d38a7bc0d595a58ca5dad2b8c68   # the full commit SHA from the release page
+      - uses: sipkigroup/release-approval@64dd86c5a65868db4d08ea325db333e563a88401   # the full commit SHA from the release page
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -77,8 +77,11 @@ approvals are compared, with quotes from their documentation, on [the comparison
 - **What you trust it for.** It serves the approval page on which the person reads the release, and it hands out the receipt. It
   cannot approve for you: the step checks, on the runner, that the receipt carries a passkey signature of an approver you pinned
   (`owner-kid` / `trust-head`) over this run's files and nonce.
-- **If it cannot be reached.** The step fails (exit 2) and the publish step does not run. We promise no uptime. To publish anyway
-  you take the step out of the workflow yourself.
+- **If it cannot be reached.** The step fails (exit 2) and the publish step does not run; its log and the job summary say that
+  the server cannot be reached and that the release is not approved. It does not hang until the job's timeout: one exchange with the
+  server is given 30 seconds; while the person decides, the step forgives a short outage (a restart: 10 questions in a row or 2
+  minutes without an answer), then fails. A re-run asks the person again. We promise no uptime. To publish anyway you take the step
+  out of the workflow yourself.
 - **If it is gone for good.** Receipts you already hold keep checking: the check is offline and the verifier is Apache-2.0. New
   approvals need a running server.
 
@@ -191,7 +194,7 @@ jobs:
           name: dist
           path: dist/
       - id: dw
-        uses: sipkigroup/release-approval@40b12b828ba15d38a7bc0d595a58ca5dad2b8c68   # the release you picked (Pin the full commit SHA)
+        uses: sipkigroup/release-approval@64dd86c5a65868db4d08ea325db333e563a88401   # the release you picked (Pin the full commit SHA)
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -208,7 +211,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           repository: sipkigroup/release-approval
-          ref: 40b12b828ba15d38a7bc0d595a58ca5dad2b8c68      # the same full commit SHA as in the approve job
+          ref: 64dd86c5a65868db4d08ea325db333e563a88401      # the same full commit SHA as in the approve job
           path: dw-action      # must stay inside the workspace
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
@@ -294,7 +297,7 @@ jobs:
           path: dist/
       - id: dw
         # the full commit SHA from the release page (not a tag); the comment names the release for people and Dependabot
-        uses: sipkigroup/release-approval@40b12b828ba15d38a7bc0d595a58ca5dad2b8c68   # v1.0.1
+        uses: sipkigroup/release-approval@64dd86c5a65868db4d08ea325db333e563a88401   # v1.0.2
         with:
           files: dist/*
           destination: pypi:YOUR-PACKAGE
@@ -321,7 +324,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           repository: sipkigroup/release-approval
-          ref: 40b12b828ba15d38a7bc0d595a58ca5dad2b8c68      # the same full commit SHA as in the approve job
+          ref: 64dd86c5a65868db4d08ea325db333e563a88401      # the same full commit SHA as in the approve job
           path: dw-action     # must stay inside the workspace
           persist-credentials: false
       - name: The receipt still matches the files about to be uploaded
@@ -367,6 +370,12 @@ commit SHA", docs.github.com, *Secure use reference*).
 
 Take the SHA from this repository, `sipkigroup/release-approval`, not from a fork: a fork's commit can be addressed through the
 same name. To upgrade, repeat with the new release and read its notes first.
+
+Which commit the examples here name: a README cannot contain the SHA of its own commit. So the README on the default branch
+(the one GitHub and the Marketplace page show), the approvers page and the release notes all name the commit of the latest release
+that changed the action's code (`action.yml`, `release_approval.py`, the requirement locks, `verifier_probe.py`), with that
+release's tag as the comment. Right after such a release, one more commit on the default branch changes only this README so that
+it names that release; the README inside the release's own tag still names the release before it.
 
 The other actions in these examples are pinned the same way, by a commit GitHub's API named on 23 December 2026, with the version
 as a comment. By the commit of the latest release: `actions/checkout` v7.0.1, `actions/upload-artifact` v7.0.2,
@@ -609,6 +618,14 @@ was first run on 23 December, and it did not release (the first bullet).
 
 Not run yet: a publish to PyPI, npm or ghcr, and a time-stamp authority (`tsa-roots`). Denied and expired on `windows-latest`
 were not run (the same code waits there).
+
+## Questions / Stuck?
+
+- **Help**: https://witness.sipkigroup.com/help
+- **Support bot** in Telegram: https://t.me/DeusWitnessBot
+- **Open an issue** in this repository: [New issue](https://github.com/sipkigroup/release-approval/issues/new/choose), with the
+  templates *Question* and *Bug*. Paste the step's log lines and the request id (`ra_...`) if there is one; never paste a secret.
+- **Email**: support@sipkigroup.com.
 
 ## Reporting a vulnerability
 

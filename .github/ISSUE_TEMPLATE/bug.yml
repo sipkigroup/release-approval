@@ -1,0 +1,40 @@
+name: Bug
+description: The action did something it should not, or did not do what the README says.
+title: "Bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste a secret, a token or a private key here. A vulnerability goes to SECURITY.md, not to an issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: The commit or release you use
+      placeholder: "sipkigroup/release-approval@<SHA>   # v1.0.x"
+    validations:
+      required: true
+  - type: dropdown
+    id: runner
+    attributes:
+      label: Runner
+      options: [ubuntu-latest, macos-latest, windows-latest, self-hosted, other]
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines of the step
+      description: The lines around the error, and the request id (ra_...) if there is one.
+      render: text
+  - type: textarea
+    id: workflow
+    attributes:
+      label: The workflow job that runs the action (optional)
+      render: yaml
