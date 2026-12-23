@@ -31,6 +31,9 @@ import urllib.parse
 import urllib.request
 
 EXIT_OK, EXIT_REFUSED, EXIT_ERROR, EXIT_SETUP = 0, 1, 2, 4
+# what stands in `check` where the person's own anchor goes: plain letters and dashes, so that the line pasted as it is reaches the
+# checker (which refuses it by name) and the shell reads nothing into it
+ANCHOR_PLACEHOLDER = "--owner-kid=PUT-YOUR-KID-HERE"
 UA = "deus-witness-release-action/1"
 MAX_FILES = 256
 MAX_ANSWER = 8 << 20                                   # bytes of one server answer (a receipt of 64 registries is < 2 MB)
@@ -517,8 +520,10 @@ def run(a):
     os.replace(tmp, final)
     facts = run_facts(dest, version, nonce)
     # the anchor stays a placeholder: it must come out of band (SPEC 7 item 8), not from a file this run wrote.
+    # The placeholder is one plain word: pasted as it is, the line reaches the checker, which answers `--owner-kid: 64 hex
+    # characters` (exit 64) and checks nothing. (Up to v1.0.1 it held angle brackets and a bar, which a shell reads itself.)
     # --at: the moment of the approval (above), as on the release page; without it an auditor's clock after the ttl says RELEASE_EXPIRED
-    check = " ".join([shlex.quote("deus-witness-verify-release"), shlex.quote(os.path.basename(final)), "--trust-head=<hash>|--owner-kid=<kid>",
+    check = " ".join([shlex.quote("deus-witness-verify-release"), shlex.quote(os.path.basename(final)), ANCHOR_PLACEHOLDER,
                       "--at=%d" % at] + [shlex.quote("%s=%s" % kv) for kv in facts] + ["--"] + [shlex.quote(x["name"]) for x in files])
     fd = dict(facts)
     with open(os.path.join(a.out, "%s.json" % rid), "w", encoding="utf-8") as f:
@@ -562,9 +567,10 @@ def how_to_check(rid):
     return ["Download the artifact `%s` of this run (`%s`): it holds `%s.dwr` and `%s.json`." % (art, get, rid, rid),
             "Put the published files next to `%s.dwr`, under the same names." % rid,
             "Install the checker once: %s." % inst,
-            ("Run `check` with %s in front; replace `--trust-head=<hash>|--owner-kid=<kid>` with `--owner-kid=` your passkey's "
+            ("Run `check` with %s in front; replace `%s` with `--owner-kid=` your passkey's "
              "owner-kid as shown on your approvers page (or `--trust-head=` the list fingerprint there). Take it from that page, not from "
-             "this log. The release page shows the whole command after you approve. The last line must be `RESULT: VALID`.") % pre]
+             "this log. With the placeholder left in, the checker stops with `--owner-kid: 64 hex characters` and checks nothing. "
+             "The release page shows the whole command after you approve. The last line must be `RESULT: VALID`.") % (pre, ANCHOR_PLACEHOLDER)]
 
 
 def parser():

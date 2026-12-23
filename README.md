@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
       - run: make dist                                   # your build
-      - uses: sipkigroup/release-approval@752a3cdb086766254afb1d7a4810657d50908b3a   # the full commit SHA from the release page
+      - uses: sipkigroup/release-approval@40b12b828ba15d38a7bc0d595a58ca5dad2b8c68   # the full commit SHA from the release page
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -110,8 +110,9 @@ save it as `.github/workflows/release.yml` (the step alone goes into the job tha
 publishes, right before the publish step). The page fills in the full commit SHA of a release of this action in its
 `uses:` line ([how to check it](#pin-the-full-commit-sha)); the same workflow is in
 [Full example (GitHub Releases)](#full-example-github-releases). The approve job needs
-`permissions:` with `id-token: write` and `contents: read` (a job-level `permissions:` block sets everything it does not name to
-none, and `actions/checkout` needs `contents: read`); a publish job that makes a GitHub Release needs `contents: write`.
+`permissions:` with `id-token: write`; add `contents: read` only if that job checks out your repository (a job-level
+`permissions:` block sets everything it does not name to none, and `actions/checkout` needs `contents: read`). A publish job that
+makes a GitHub Release needs `contents: write`.
 
 Using the README's examples instead of the page's file? They read `vars.DW_AGENT` and `vars.DW_OWNER_KID`: create both on GitHub
 under Settings, Secrets and variables, Actions, tab Variables, **New repository variable** (or `gh variable set DW_AGENT --body
@@ -190,7 +191,7 @@ jobs:
           name: dist
           path: dist/
       - id: dw
-        uses: sipkigroup/release-approval@752a3cdb086766254afb1d7a4810657d50908b3a   # the release you picked (Pin the full commit SHA)
+        uses: sipkigroup/release-approval@40b12b828ba15d38a7bc0d595a58ca5dad2b8c68   # the release you picked (Pin the full commit SHA)
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -207,7 +208,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           repository: sipkigroup/release-approval
-          ref: 752a3cdb086766254afb1d7a4810657d50908b3a      # the same full commit SHA as in the approve job
+          ref: 40b12b828ba15d38a7bc0d595a58ca5dad2b8c68      # the same full commit SHA as in the approve job
           path: dw-action      # must stay inside the workspace
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
@@ -233,10 +234,14 @@ jobs:
           "$t/dw/$b/deus-witness-verify-release" "release-receipt/$RID.dwr" --owner-kid="$OWNER_KID" --nonce="$NONCE" \
             --repo="$GITHUB_REPOSITORY" --repo-id="$GITHUB_REPOSITORY_ID" --repo-owner-id="$GITHUB_REPOSITORY_OWNER_ID" \
             --ref="$GITHUB_REF" --sha="$GITHUB_SHA" --version="${GITHUB_REF_NAME#v}" --dest="github-releases:$GITHUB_REPOSITORY" -- dist/*
-      - run: gh release create "$GITHUB_REF_NAME" dist/* release-receipt/*   # runs only if the check above passed
+      - run: gh release create "$GITHUB_REF_NAME" dist/* release-receipt/* --repo "$GITHUB_REPOSITORY"   # only if the check above passed
         env:
           GH_TOKEN: ${{ github.token }}
 ```
+
+The publish job does not check out your repository, so `gh release create` is told which repository with
+`--repo "$GITHUB_REPOSITORY"` and signs in with `GH_TOKEN` (the job's own token, `contents: write`). Without `--repo` it stops with
+`fatal: not a git repository` right after the check said `RESULT: VALID`, and nothing is released.
 
 The download step (`download-artifact`, v4) prints a yellow notice on every run ("Node.js 20 is deprecated"); it is a notice, the
 step works. Pin a newer release by its full commit SHA if you prefer; our runs so far used v4.
@@ -289,7 +294,7 @@ jobs:
           path: dist/
       - id: dw
         # the full commit SHA from the release page (not a tag); the comment names the release for people and Dependabot
-        uses: sipkigroup/release-approval@752a3cdb086766254afb1d7a4810657d50908b3a   # v1.0.0
+        uses: sipkigroup/release-approval@40b12b828ba15d38a7bc0d595a58ca5dad2b8c68   # v1.0.1
         with:
           files: dist/*
           destination: pypi:YOUR-PACKAGE
@@ -316,7 +321,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           repository: sipkigroup/release-approval
-          ref: 752a3cdb086766254afb1d7a4810657d50908b3a      # the same full commit SHA as in the approve job
+          ref: 40b12b828ba15d38a7bc0d595a58ca5dad2b8c68      # the same full commit SHA as in the approve job
           path: dw-action     # must stay inside the workspace
           persist-credentials: false
       - name: The receipt still matches the files about to be uploaded
@@ -479,10 +484,14 @@ deus-witness-verify-release ra_XXXXXXXXXXXXXXXX.dwr --owner-kid=<kid> \
   --ref=refs/tags/v1.2.0 --sha=<commit> --version=1.2.0 --dest=pypi:YOUR-PACKAGE -- your_package-1.2.0.tar.gz your_package-1.2.0-py3-none-any.whl
 ```
 
-Replace the anchor placeholder (`--trust-head=<hash>|--owner-kid=<kid>`) with the value you pinned yourself; do not take it from
-`<rid>.json`. The check runs offline. The last line is `RESULT: VALID` (exit 0), `RESULT: INVALID <reason>` (exit 1) or
-`RESULT: NOT PROVEN` (exit 3: no anchor given, so who signed is not established); exit 64 is a wrong argument (for example the
-anchor placeholder left in: `--trust-head: 64 hex characters`). `--at` is optional, though the usage line prints it among the others.
+Replace the anchor placeholder (`--owner-kid=PUT-YOUR-KID-HERE` in `check`, `--owner-kid=<kid>` above) with the value you pinned
+yourself; do not take it from `<rid>.json`. The check runs offline. The last line is `RESULT: VALID` (exit 0), `RESULT: INVALID
+<reason>` (exit 1) or `RESULT: NOT PROVEN` (exit 3: no anchor given, so who signed is not established); exit 64 is a wrong argument
+(for example the placeholder left in: `--owner-kid: 64 hex characters`, and nothing is checked). Releases of this step up to
+v1.0.1 print the placeholder as `--trust-head=<hash>|--owner-kid=<kid>`: do not paste that line as it is, the shell reads `<` and
+`|` before the checker starts (`bash: hash: No such file or directory`). With `--owner-kid` alone, a line
+`registry: version N; NOT anchored (pin --trust-head ...)` above `RESULT: VALID` is expected: your passkey is the anchor, and
+`--trust-head` would pin the whole approver list too. `--at` is optional, though the usage line prints it among the others.
 Facts you leave out are printed as "not compared".
 Add `--seen-rid=<rid>` for every receipt you have already accepted to refuse reuse, and `--at=<unix time>` to check at the time of
 the publish rather than now.
@@ -560,11 +569,20 @@ open: [THREAT-MODEL.md](THREAT-MODEL.md). To report a vulnerability: [SECURITY.m
 All on github.com, in private repositories, against the hosted server witness.sipkigroup.com, with the verifier installed from the
 action's hashed lock (`requirements-verify.txt`). The approver was an automated browser with a virtual passkey, using the pages a
 person uses (sign-up, `/approvers.html`, the Dashboard, the release page); not yet a real phone, and not yet a person who is not
-one of us.
+one of us. Most runs below used our test workflow (started by hand, `workflow_dispatch`), not the file `/approvers.html` gives:
+the same three jobs and the same check, but its `gh release create` named the repository with `--repo`. The file from the page
+was first run on 23 December, and it did not release (the first bullet).
 
-- **From its published address** (23 December 2026, server 0.2.225, deus-witness 0.2.127): the approve job named
+- **The workflow file of `/approvers.html` as copied** (23 December 2026, our newcomer walk: an automated reader given only this
+  README, `ubuntu-latest`, v1.0.0 of the Action, deus-witness 0.2.127; only the build line replaced by `make dist`): first run refused with exit 4 as described; after the list was signed, approve and
+  publish each said `RESULT: VALID`, but the publish job then failed: `gh release create` without `--repo` in a job with no
+  checkout (`fatal: not a git repository`), **no release**. With `--repo "$GITHUB_REPOSITORY"` added (the file and the example now
+  have it) the next tag made a GitHub Release with the files and the receipt, about 5.5 minutes from opening this README; a file
+  changed in the publish job stopped it (`INVALID RELEASE_ARTIFACT_HASH`, no release).
+- **From its published address**, with our test workflow (23 December 2026, server 0.2.225, deus-witness 0.2.127): the approve job named
   `sipkigroup/release-approval` by a full commit SHA and GitHub downloaded it (no copy of the action in the test repository), and the publish job installed the verifier from `requirements-verify.txt` of the same commit. At `5e3c2ff1655b6f2b19747db024017910ffb2854e`:
-  `ubuntu-latest`, `macos-latest` and `windows-latest` each `RESULT: VALID` in approve and in publish and a GitHub Release made;
+  `ubuntu-latest`, `macos-latest` and `windows-latest` each `RESULT: VALID` in approve and in publish and a GitHub Release made
+  (by the test workflow's own `gh release create ... --repo`);
   a file changed after the approval stopped the publish job on all three (`INVALID RELEASE_ARTIFACT_HASH`); Deny on ubuntu: no
   receipt, publish skipped, no release. At v1.0.0 (`752a3cdb086766254afb1d7a4810657d50908b3a`, which differs from the commit above
   only in README.md, SECURITY.md and THREAT-MODEL.md): approve on `ubuntu-latest`, `VALID`, the changed file refused. The release
