@@ -8,7 +8,7 @@ and what is still open. Where a defence is weaker than it sounds, the last colum
 
 ## 1. Status
 
-- **Pre-release.** The Action is not published yet (`sipkigroup/release-approval` does not exist on GitHub today). The verifier
+- **First public release.** The Action is the repository `sipkigroup/release-approval` on GitHub. The verifier
   `deus-witness-verify-release` is in the `deus-witness` package on PyPI since 0.2.122; this text describes 0.2.124. The
   specification is a draft (revision 2.1), open for comment.
 - **What has run.** On 22 and 23 December 2026, on github.com with real OIDC tokens and private repositories, against the hosted

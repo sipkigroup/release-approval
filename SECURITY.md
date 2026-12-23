@@ -58,7 +58,7 @@ machine the attacker already controls. Please do not test the hosted service at 
 
 | Component | Supported |
 |---|---|
-| The Action `sipkigroup/release-approval` | Not published yet. Once it is: the latest release only, used by its full commit SHA. |
+| The Action `sipkigroup/release-approval` | The latest release only, used by its full commit SHA. |
 | The verifier `deus-witness-verify-release` (PyPI package `deus-witness`) | The latest release only. The first release that contains it is 0.2.122. |
 | Formats | `dw-release-approval-2` / `dw-release-receipt-2`. The draft version 1 was never deployed and is not accepted by any verifier. |
 | The hosted service | The version that is running; fixes are deployed, not back-ported. |

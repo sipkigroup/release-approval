@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
       - run: make dist                                   # your build
-      - uses: ./.github/actions/release-approval      # not published yet; until then: your copy (Quick start, step 2)
+      - uses: sipkigroup/release-approval@<FULL-COMMIT-SHA>   # the full commit SHA from the release page
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -101,19 +101,9 @@ the workflow file** (press it to open; **Step only** gives just the step), with 
 signing passkey, not a secret) already written in, so it needs no repository variables. Type your files and destination (for a
 GitHub Release: `github-releases:OWNER/REPO`, and the file then ends with `gh release create`), press **Copy workflow file**, and
 save it as `.github/workflows/release.yml` (the step alone goes into the job that
-publishes, right before the publish step). The Action is not published yet as `sipkigroup/release-approval`, and its files are
-not handed out anywhere else today: there is no repository on GitHub and no download on the site. Until it is published, a
-repository of yours cannot run this step, and **Copy workflow file** stays off; what follows shows how the file is built:
-- The file from the page is written for a copy of this folder in your repository, `.github/actions/release-approval`: the approve
-  job checks out your repository first and runs `uses: ./.github/actions/release-approval`; the publish job checks out your
-  repository into `dw-action` and installs the verifier from
-  `dw-action/.github/actions/release-approval/requirements-verify.txt`. Without that folder the approve job stops at its first
-  step (GitHub finds no `action.yml`), before anybody is asked and before anything is published. The same workflow is in
-  [Full example (GitHub Releases)](#full-example-github-releases).
-- Such a copy must have no `.git` folder inside it (from a git clone: `rsync -a --exclude .git ...`): with it, `git add` stores
-  only a submodule link and `action.yml` never reaches GitHub.
-
-The approve job needs
+publishes, right before the publish step). The page fills in the full commit SHA of a release of this action in its
+`uses:` line ([how to check it](#pin-the-full-commit-sha)); the same workflow is in
+[Full example (GitHub Releases)](#full-example-github-releases). The approve job needs
 `permissions:` with `id-token: write` and `contents: read` (a job-level `permissions:` block sets everything it does not name to
 none, and `actions/checkout` needs `contents: read`); a publish job that makes a GitHub Release needs `contents: write`.
 
@@ -129,11 +119,11 @@ the link in its log at once (`Approve or deny this release ...`); the job summar
 continues within seconds; the receipt is uploaded as the artifact `release-receipt`. The log and the job summary then list the
 steps to check the receipt yourself.
 
-> Where `uses:` points: this action will be published as `sipkigroup/release-approval` (this folder, with action.yml at its root),
+> Where `uses:` points: this action is `sipkigroup/release-approval` (this repository, with action.yml at its root),
 > used by the full 40-character commit SHA of a release (see [Pin the full commit SHA](#pin-the-full-commit-sha)); not `@v1`: a tag
-> can be moved. Until then it cannot be downloaded anywhere; the examples here run a copy of this folder kept in the repository
-> as `.github/actions/release-approval`, with `uses: ./.github/actions/release-approval` after `actions/checkout`
-> (Quick start, step 2).
+> can be moved. The same files without git, to read them or to keep a reviewed copy:
+> [release-approval.zip](https://witness.sipkigroup.com/dl/release-approval.zip) (the site builds it from the files of this
+> action; a workflow should still name the commit SHA).
 >
 > The verifier: the step installs `deus-witness-verify-release` into a private venv from `requirements-verify-min.txt` of this action:
 > deus-witness 0.2.127 and the six packages its release checker needs (cbor2, cryptography, asn1crypto, cffi, pycparser,
@@ -155,9 +145,8 @@ steps to check the receipt yourself.
 
 ## Full example (GitHub Releases)
 
-The workflow file of `/approvers.html` for `github-releases:`, as a whole: build, approve, publish. Not published yet as
-`sipkigroup/release-approval`, so until then both jobs take the Action from its copy in your repository
-(`.github/actions/release-approval`, Quick start, step 2). Replace `make dist` with your build.
+The workflow file of `/approvers.html` for `github-releases:`, as a whole: build, approve, publish. Both jobs name the Action by
+the full commit SHA of a release ([Pin the full commit SHA](#pin-the-full-commit-sha)). Replace `make dist` with your build.
 
 ```yaml
 name: release
@@ -185,21 +174,17 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: read           # the checkout of your repository, where the copy of the Action is
       id-token: write          # GitHub's OIDC token names this repository, ref and commit to Deus Witness
     outputs:
       rid: ${{ steps.dw.outputs.rid }}
       nonce: ${{ steps.dw.outputs.nonce }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1, first: it empties the folder
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@v4     # a tag: pin its commit SHA
         with:
           name: dist
           path: dist/
       - id: dw
-        uses: ./.github/actions/release-approval     # the copy in your repository, until then
+        uses: sipkigroup/release-approval@<FULL-COMMIT-SHA>   # the release you picked (Pin the full commit SHA)
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -210,11 +195,13 @@ jobs:
     needs: approve
     runs-on: ubuntu-latest
     permissions:
-      contents: write          # gh release create (and the checkout below)
+      contents: write          # gh release create
     steps:
-      - name: The verifier's hashed lock, from the copy of the Action in your repository
+      - name: The verifier's hashed lock, from the Action's own repository at the same commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
+          repository: sipkigroup/release-approval
+          ref: <FULL-COMMIT-SHA>      # the same full commit SHA as in the approve job
           path: dw-action      # must stay inside the workspace
           persist-credentials: false
       - uses: actions/download-artifact@v4     # a tag: pin its commit SHA
@@ -236,7 +223,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then t="$(cygpath -u "$RUNNER_TEMP")" b=Scripts; fi
           py=python3; "$py" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null || py=python
           "$py" -m venv "$RUNNER_TEMP/dw"
-          "$t/dw/$b/python" -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$GITHUB_WORKSPACE/dw-action/.github/actions/release-approval/requirements-verify.txt"
+          "$t/dw/$b/python" -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$GITHUB_WORKSPACE/dw-action/requirements-verify.txt"
           "$t/dw/$b/deus-witness-verify-release" "release-receipt/$RID.dwr" --owner-kid="$OWNER_KID" --nonce="$NONCE" \
             --repo="$GITHUB_REPOSITORY" --repo-id="$GITHUB_REPOSITORY_ID" --repo-owner-id="$GITHUB_REPOSITORY_OWNER_ID" \
             --ref="$GITHUB_REF" --sha="$GITHUB_SHA" --version="${GITHUB_REF_NAME#v}" --dest="github-releases:$GITHUB_REPOSITORY" -- dist/*
@@ -254,11 +241,7 @@ Build, approve and publish in three jobs. The publish job runs only if `approve`
 files it is about to upload. Set two repository variables: `DW_AGENT` and `DW_OWNER_KID` (both from `/approvers.html`; how: Quick
 start, step 2).
 
-> Not published yet: this example names `sipkigroup/release-approval`, which does not exist on GitHub today. Until then change it
-> as [Full example (GitHub Releases)](#full-example-github-releases) does: in `approve`, add `contents: read`, a checkout of your
-> repository as the first step and `uses: ./.github/actions/release-approval`; in `publish`, add `contents: read`, check out your
-> repository (not `sipkigroup/release-approval`) into `dw-action` and install from
-> `dw-action/.github/actions/release-approval/requirements-verify.txt`.
+The same jobs for a GitHub Release: [Full example (GitHub Releases)](#full-example-github-releases).
 
 ```yaml
 name: publish
@@ -356,8 +339,8 @@ Use this action by the full commit SHA of a release, never by a tag or a branch:
 (`v1`, even `v1.0.0`) to other code, a commit SHA cannot be moved. GitHub recommends the same ("Pin references to actions to a
 commit SHA", docs.github.com, *Secure use reference*).
 
-1. Once `sipkigroup/release-approval` is published, open its releases page on GitHub and pick a release, e.g. `v1.0.0`. (It is not
-   published yet; until then use the local copy described in [Quick start](#quick-start).)
+1. Open the [releases page](https://github.com/sipkigroup/release-approval/releases) of this repository and pick a release, e.g.
+   `v1.0.0`.
 2. Take its commit: the release notes give the full SHA (40 hex characters); or click the short commit id next to the tag and
    copy the full one from the commit page. A short SHA is not enough.
 3. Or from a terminal, without trusting a web page:
