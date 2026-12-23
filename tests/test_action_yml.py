@@ -31,7 +31,7 @@ class ActionYml(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(ROOT, "action.yaml")), "one metadata file: action.yml")
         for k in ("name", "description", "inputs", "outputs", "runs", "branding"):
             self.assertIn(k, self.a)
-        self.assertLessEqual(len(self.a["description"]), 125, "Marketplace shows a short description")
+        self.assertLess(len(self.a["description"]), 125, "Marketplace refuses to publish: Description must be less than 125 characters")
 
     def test_composite_and_shell_on_every_run_step(self):
         self.assertEqual(self.a["runs"]["using"], "composite")
@@ -71,7 +71,8 @@ class ActionYml(unittest.TestCase):
 
     def test_the_script_is_next_to_action_yml(self):
         runs = [st["run"] for st in self.steps if "run" in st]
-        self.assertTrue(any('python3 "$GITHUB_ACTION_PATH/release_approval.py"' in r for r in runs))
+        # the interpreter is the one the action prepared ("$DW_PYTHON"), so only the path of the script is looked for
+        self.assertTrue(any('"$GITHUB_ACTION_PATH/release_approval.py"' in r for r in runs))
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "release_approval.py")))
 
 

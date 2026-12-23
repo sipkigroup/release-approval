@@ -245,7 +245,7 @@ class HowToCheck(Base):
         self.assertEqual(len(steps), 4)
         self.assertIn("gh run download 51124616584 -n 'my receipt'", steps[0])
         self.assertIn("ra_AAAAAAAAAAAAAAAA.dwr", steps[0])
-        self.assertIn("pip install 'deus-witness>=0.2.122'", steps[2])
+        self.assertRegex(steps[2], r"dw/bin/pip install deus-witness==[0-9]+\.[0-9]+\.[0-9]+`")   # one exact version, the one the lock names
         self.assertIn("not from this log", steps[3])
         self.assertTrue(steps[3].rstrip().endswith("`RESULT: VALID`."))
 
@@ -268,14 +268,27 @@ class PublicText(unittest.TestCase):
                 if n.endswith((".py", ".yml", ".md")) or n in ("NOTICE", ".gitignore"):
                     yield os.path.join(d, n)
 
+    # THREAT-MODEL.md names the tests that prove each claim (`test_r0680_...`) and the example folder: those names ARE the meaning of
+    # the document, so for this one file the two patterns that match them are not looked for. Every other pattern (names of people
+    # and tools, paths, Cyrillic) is still looked for in it, and all patterns in every other file.
+    NAMES_OF_PROOFS = ("r0[0-9]{3}", "examples/release-approval")
+
+    def notes_for(self, path):
+        if os.path.basename(path) != "THREAT-MODEL.md":
+            return self.NOTES
+        keep = [x for x in self.NOTES.split("|") if x not in self.NAMES_OF_PROOFS]
+        self.assertEqual(len(keep), len(self.NOTES.split("|")) - len(self.NAMES_OF_PROOFS))
+        return "|".join(keep)
+
     def test_no_internal_notes(self):
         import re
         for p in self.files():
             if os.path.basename(p) == "test_release_approval.py":
                 continue                      # this test names the patterns it looks for
+            pattern = self.notes_for(p)
             with open(p, encoding="utf-8") as f:
                 for i, line in enumerate(f, 1):
-                    self.assertIsNone(re.search(self.NOTES, line), "%s:%d: %s" % (os.path.relpath(p, ROOT), i, line.strip()))
+                    self.assertIsNone(re.search(pattern, line), "%s:%d: %s" % (os.path.relpath(p, ROOT), i, line.strip()))
 
     def test_readme_links_to_files_of_this_repository(self):
         import re

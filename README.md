@@ -1,15 +1,44 @@
 # Deus Witness release approval (GitHub Action)
 
-**A person approves the exact files before your workflow publishes them. You keep a signed receipt.**
+**Require a human approval before a release: a person approves the exact files with a passkey, then your workflow publishes.**
 
-Your release workflow stops before it publishes. A person on your approver list opens a link, sees the exact files (SHA-256 and
-size), version, repository, commit and destination, and approves or denies with a passkey (Touch ID / Face ID). Only after an
-approval does the step get a signed receipt, check it against the same files, keep it as a build artifact and let the publish
-step run. Anything else (denied, no answer in time, a receipt that does not match the files) fails the step, so nothing is published.
+For maintainers who publish from GitHub Actions (GitHub Releases, PyPI, npm, ghcr) and want a named person to say yes first, in a
+public or private repository, on any GitHub plan.
 
-No secrets to create: GitHub itself tells Witness which repository, ref and commit is asking (an OIDC token, see
-[Inputs](#inputs)). Destinations: `pypi:`, `github-releases:`, `ghcr:`, `npm:`. Run end to end so far with `github-releases:` (see
-[Tested so far](#tested-so-far)).
+1. The step hashes your release files and stops; GitHub's OIDC token says which repository, ref and commit asks (no secrets to create).
+2. A person on your approver list opens the link, sees every file (name, size, SHA-256), version and destination, and approves with
+   Touch ID / Face ID, or denies.
+3. Approved: the step checks the signed receipt against the same files, keeps it as an artifact, and the next step publishes.
+   Denied, no answer in time, or a receipt that does not match: the step fails and nothing after it runs.
+
+```yaml
+on: { push: { tags: ["v*"] } }
+permissions: {}
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions: { contents: write, id-token: write }    # id-token: GitHub tells Witness who asks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - run: make dist                                   # your build
+      - uses: ./.github/actions/release-approval      # not published yet; until then: your copy (Quick start, step 2)
+        with:
+          files: dist/*
+          destination: github-releases:${{ github.repository }}
+          agent: ${{ vars.DW_AGENT }}                    # both from /approvers.html: repository variables (below)
+          owner-kid: ${{ vars.DW_OWNER_KID }}
+      - run: gh release create "$GITHUB_REF_NAME" dist/*  # runs only after an approval
+        env: { GH_TOKEN: "${{ github.token }}" }
+```
+
+**What it does not do.** It is not a gate GitHub enforces: whoever edits the workflow can delete the step. It does not prove the
+files were built from the commit (that is build provenance) or that they are safe. It depends on our server for every new approval
+(no uptime promise; if it is down the step fails and nothing is published). Receipts you hold check offline with an Apache-2.0
+verifier. Details: [What it does not prove](#what-it-does-not-prove), [THREAT-MODEL.md](THREAT-MODEL.md).
+
+Run end to end so far with `github-releases:` (see [Tested so far](#tested-so-far)); `pypi:`, `npm:` and `ghcr:` are accepted but not
+yet run against a real registry. The first run of a new repository fails on purpose (exit 4) until you sign your approver list
+([Quick start](#quick-start)).
 
 ## Next to GitHub's required reviewers
 
@@ -24,7 +53,7 @@ environment. Use it if it is enough for you; the two can run together (`environm
   open verifier, without GitHub and without our server.
 - **What GitHub's rule has and this step lacks.** Its rule lives in the repository settings, not in the workflow file, and it needs
   no third party. This step can be deleted by whoever edits the workflow, and it depends on our server (below).
-- **Open format.** The receipt format, the verification rules and 58 test vectors are published on our site: the
+- **Open format.** The receipt format, the verification rules and 89 test vectors are published on our site: the
   [specification](https://witness.sipkigroup.com/dl/spec/release/SPEC.md) and the
   [vectors (zip)](https://witness.sipkigroup.com/dl/spec/release/release-vectors.zip); the verifier is Apache-2.0.
 
@@ -33,8 +62,10 @@ approvals are compared, with quotes from their documentation, on [the comparison
 
 ## Cost, who you trust, and if our server is down
 
-- **Cost.** Free for individuals and teams up to 10, no card ([pricing](https://witness.sipkigroup.com/#licence)). Current limit:
-  20 release requests an hour for one workflow connection.
+- **Cost.** Free for individuals and teams up to 10, no card ([pricing](https://witness.sipkigroup.com/#licence)). Current limits:
+  20 release requests an hour for one workflow connection, and 5 an hour for one repository (every run and re-run of the step
+  counts, the refused first run too). Over a limit the server says how long to wait: 2 minutes or less, and the step waits and
+  tries again (3 tries in all); longer, and the step fails with exit code 2 and its log says in how many seconds to run again.
 - **What our server gets.** For each file its name, size and SHA-256; the version and the destination; and what GitHub's OIDC token
   says about the run (repository, ref, commit, who started it). The step never uploads the files themselves.
 - **What you trust it for.** It serves the approval page on which the person reads the release, and it hands out the receipt. It
@@ -47,26 +78,50 @@ approvals are compared, with quotes from their documentation, on [the comparison
 
 ## Quick start
 
+The order, in short: sign up and press **Connect GitHub Actions** (step 1); add the workflow and push a tag (steps 2 and 3). That
+first run **fails on purpose**: the step exits with code 4, so GitHub shows the job as failed; nobody is asked and nothing is
+published. This is how Witness learns your repository's two numbers. Then, on `/approvers.html`, press
+**Use these numbers**, add yourself and sign the list (step 1, *2. Repository*), and re-run the job: from then on every release
+waits for an approval.
+
 **1. Make your list of approvers.** Sign in to [witness.sipkigroup.com](https://witness.sipkigroup.com) with a passkey (new
 account: `/signup.html`) and open [`/approvers.html`](https://witness.sipkigroup.com/approvers.html).
 - *1. You*: press **Connect GitHub Actions** (no key needed). The connection is the identity your workflow signs in as; its id (*Workflow ID*)
   looks like `ag_...`, and the workflow on this page already names it.
 - *2. Repository*: the list is tied to the repository's two numbers (repository id and owner id), not to its name, so a renamed or
   re-created repository gets no approvals. Easiest: put the workflow in first (step 2) and push a tag once. That run is refused
-  (no list yet), and the repository appears on this page under **Repositories that asked** with the two numbers from GitHub's
+  on purpose (no list yet: the step exits 4, the job shows as failed, and its log and summary say "expected on the first run" with
+  these same steps), and the repository appears on this page under **Repositories that asked** with the two numbers from GitHub's
   signed token; check that the name is yours and press **Use these numbers**. (Or type `OWNER/REPO` and the two numbers yourself.)
 - Press **Add me as an approver**, then **Sign and save approver list** and confirm with your passkey. Until a list is signed, every
   release request from this repository is refused.
 
-**2. Copy the workflow.** Section 3 of the same page (*3. Your workflow*) shows the whole workflow file (or, under **Step only**, just
-the step) with your `agent` and `owner-kid` (the public ID of your signing passkey, not a secret) already filled in. Type your files
-and destination, press **Copy workflow file**, and save it as `.github/workflows/release.yml` (the step alone goes into the job that
-publishes, right before the publish step). Once the action is published, the page fills in the full commit SHA of a release in its
-`uses:` line ([how to check it](#pin-the-full-commit-sha)). Copy is off until the Action is published: until then select the text
-on the page, copy this folder into your repository as `.github/actions/release-approval`, and in the approve job put
-`- uses: actions/checkout@...` first and change the action's line to `uses: ./.github/actions/release-approval`. The job needs
+**2. Copy the workflow.** Section 3 of the same page (*3. Your workflow*) has the whole workflow file under **Set up GitHub Actions:
+the workflow file** (press it to open; **Step only** gives just the step), with your `agent` and `owner-kid` (the public ID of your
+signing passkey, not a secret) already written in, so it needs no repository variables. Type your files and destination (for a
+GitHub Release: `github-releases:OWNER/REPO`, and the file then ends with `gh release create`), press **Copy workflow file**, and
+save it as `.github/workflows/release.yml` (the step alone goes into the job that
+publishes, right before the publish step). The Action is not published yet as `sipkigroup/release-approval`, and its files are
+not handed out anywhere else today: there is no repository on GitHub and no download on the site. Until it is published, a
+repository of yours cannot run this step, and **Copy workflow file** stays off; what follows shows how the file is built:
+- The file from the page is written for a copy of this folder in your repository, `.github/actions/release-approval`: the approve
+  job checks out your repository first and runs `uses: ./.github/actions/release-approval`; the publish job checks out your
+  repository into `dw-action` and installs the verifier from
+  `dw-action/.github/actions/release-approval/requirements-verify.txt`. Without that folder the approve job stops at its first
+  step (GitHub finds no `action.yml`), before anybody is asked and before anything is published. The same workflow is in
+  [Full example (GitHub Releases)](#full-example-github-releases).
+- Such a copy must have no `.git` folder inside it (from a git clone: `rsync -a --exclude .git ...`): with it, `git add` stores
+  only a submodule link and `action.yml` never reaches GitHub.
+
+The approve job needs
 `permissions:` with `id-token: write` and `contents: read` (a job-level `permissions:` block sets everything it does not name to
-none, and `actions/checkout` needs `contents: read`).
+none, and `actions/checkout` needs `contents: read`); a publish job that makes a GitHub Release needs `contents: write`.
+
+Using the README's examples instead of the page's file? They read `vars.DW_AGENT` and `vars.DW_OWNER_KID`: create both on GitHub
+under Settings, Secrets and variables, Actions, tab Variables, **New repository variable** (or `gh variable set DW_AGENT --body
+ag_...` and `gh variable set DW_OWNER_KID --body <kid>`), with the values *Workflow ID* and the signing passkey's ID from
+`/approvers.html`. Or write the two values into the file as the page does: they are not secrets. A variable that does not exist is
+an empty string, and the step then fails with a wrong input.
 
 **3. Release.** Push a tag (e.g. `v1.2.0`). Everyone on the approver list gets a phone notification (if turned on) and a message in the channels
 set up (Telegram, Slack, e-mail), and the release is listed on their Dashboard under **Releases waiting for you**. The step also prints
@@ -76,12 +131,17 @@ steps to check the receipt yourself.
 
 > Where `uses:` points: this action will be published as `sipkigroup/release-approval` (this folder, with action.yml at its root),
 > used by the full 40-character commit SHA of a release (see [Pin the full commit SHA](#pin-the-full-commit-sha)); not `@v1`: a tag
-> can be moved. Until then, copy this folder into your repository as `.github/actions/release-approval` and use
-> `uses: ./.github/actions/release-approval` after `actions/checkout`.
+> can be moved. Until then it cannot be downloaded anywhere; the examples here run a copy of this folder kept in the repository
+> as `.github/actions/release-approval`, with `uses: ./.github/actions/release-approval` after `actions/checkout`
+> (Quick start, step 2).
 >
-> The verifier: the step installs `deus-witness-verify-release` into a private venv from `requirements-verify.txt` of this action:
-> deus-witness 0.2.122 and every package it pulls, by exact version and the SHA-256 of every file PyPI holds for it
-> (`pip install --require-hashes --only-binary :all:`; the runner's `python3` must be 3.10 or newer). The job holds `id-token: write`, so nothing unpinned runs in it: a substituted
+> The verifier: the step installs `deus-witness-verify-release` into a private venv from `requirements-verify-min.txt` of this action:
+> deus-witness 0.2.127 and the six packages its release checker needs (cbor2, cryptography, asn1crypto, cffi, pycparser,
+> typing-extensions), by exact version and the SHA-256 of every file PyPI holds for it; the MCP proxy's packages (mcp, httpx,
+> pydantic, ...) are not installed in this job. Every block of that file is a block of the full lock `requirements-verify.txt`.
+> Right after the install, before anybody is asked, the step imports every module of the checker and checks one signature
+> (`verifier_probe.py`): if a package is missing, the step stops and no request is made
+> (`pip install --no-deps --require-hashes --only-binary :all:`; the runner's `python3`, or `python` where there is no `python3` (Windows), must be 3.10 or newer). The job holds `id-token: write`, so nothing unpinned runs in it: a substituted
 > or newer package is refused by its hash. The other way is `client:` = the path of a `deus-witness` wheel kept in your repository
 > (installed as is; what it needs comes from the same hashed list). A requirement such as `deus-witness>=X` is refused.
 
@@ -93,10 +153,112 @@ steps to check the receipt yourself.
 > name = `pypi` (the `environment:` of the publish job below), and give `id-token: write` to no other job of that workflow that does
 > not need it.
 
+## Full example (GitHub Releases)
+
+The workflow file of `/approvers.html` for `github-releases:`, as a whole: build, approve, publish. Not published yet as
+`sipkigroup/release-approval`, so until then both jobs take the Action from its copy in your repository
+(`.github/actions/release-approval`, Quick start, step 2). Replace `make dist` with your build.
+
+```yaml
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - run: make dist                                   # your build: it writes the files into dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  approve:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read           # the checkout of your repository, where the copy of the Action is
+      id-token: write          # GitHub's OIDC token names this repository, ref and commit to Deus Witness
+    outputs:
+      rid: ${{ steps.dw.outputs.rid }}
+      nonce: ${{ steps.dw.outputs.nonce }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1, first: it empties the folder
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4     # a tag: pin its commit SHA
+        with:
+          name: dist
+          path: dist/
+      - id: dw
+        uses: ./.github/actions/release-approval     # the copy in your repository, until then
+        with:
+          files: dist/*
+          destination: github-releases:${{ github.repository }}
+          agent: ${{ vars.DW_AGENT }}
+          owner-kid: ${{ vars.DW_OWNER_KID }}
+
+  publish:
+    needs: approve
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write          # gh release create (and the checkout below)
+    steps:
+      - name: The verifier's hashed lock, from the copy of the Action in your repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          path: dw-action      # must stay inside the workspace
+          persist-credentials: false
+      - uses: actions/download-artifact@v4     # a tag: pin its commit SHA
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/download-artifact@v4     # a tag: pin its commit SHA
+        with:
+          name: release-receipt
+          path: release-receipt/
+      - name: The receipt still matches the files about to be uploaded
+        env:
+          RID: ${{ needs.approve.outputs.rid }}
+          NONCE: ${{ needs.approve.outputs.nonce }}
+          OWNER_KID: ${{ vars.DW_OWNER_KID }}
+        shell: bash
+        run: |
+          t="$RUNNER_TEMP" b=bin
+          if [ "$RUNNER_OS" = Windows ]; then t="$(cygpath -u "$RUNNER_TEMP")" b=Scripts; fi
+          py=python3; "$py" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null || py=python
+          "$py" -m venv "$RUNNER_TEMP/dw"
+          "$t/dw/$b/python" -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$GITHUB_WORKSPACE/dw-action/.github/actions/release-approval/requirements-verify.txt"
+          "$t/dw/$b/deus-witness-verify-release" "release-receipt/$RID.dwr" --owner-kid="$OWNER_KID" --nonce="$NONCE" \
+            --repo="$GITHUB_REPOSITORY" --repo-id="$GITHUB_REPOSITORY_ID" --repo-owner-id="$GITHUB_REPOSITORY_OWNER_ID" \
+            --ref="$GITHUB_REF" --sha="$GITHUB_SHA" --version="${GITHUB_REF_NAME#v}" --dest="github-releases:$GITHUB_REPOSITORY" -- dist/*
+      - run: gh release create "$GITHUB_REF_NAME" dist/* release-receipt/*   # runs only if the check above passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+```
+
+The download step (`download-artifact`, v4) prints a yellow notice on every run ("Node.js 20 is deprecated"); it is a notice, the
+step works. Pin a newer release by its full commit SHA if you prefer; our runs so far used v4.
+
 ## Full example (GitHub-hosted runners, PyPI)
 
 Build, approve and publish in three jobs. The publish job runs only if `approve` succeeded, and checks the receipt again against the
-files it is about to upload. Set two repository variables: `DW_AGENT` and `DW_OWNER_KID` (both from `/approvers.html`).
+files it is about to upload. Set two repository variables: `DW_AGENT` and `DW_OWNER_KID` (both from `/approvers.html`; how: Quick
+start, step 2).
+
+> Not published yet: this example names `sipkigroup/release-approval`, which does not exist on GitHub today. Until then change it
+> as [Full example (GitHub Releases)](#full-example-github-releases) does: in `approve`, add `contents: read`, a checkout of your
+> repository as the first step and `uses: ./.github/actions/release-approval`; in `publish`, add `contents: read`, check out your
+> repository (not `sipkigroup/release-approval`) into `dw-action` and install from
+> `dw-action/.github/actions/release-approval/requirements-verify.txt`.
 
 ```yaml
 name: publish
@@ -130,6 +292,7 @@ jobs:
       id-token: write          # GitHub's OIDC token names this repository, ref and commit to Deus Witness
     outputs:
       rid: ${{ steps.dw.outputs.rid }}
+      nonce: ${{ steps.dw.outputs.nonce }}     # the publish job checks that the receipt answers this run's request
     steps:
       - uses: actions/download-artifact@v4     # a tag: pin its commit SHA (none verified by us yet)
         with:
@@ -170,12 +333,18 @@ jobs:
       - name: The receipt still matches the files about to be uploaded
         env:
           RID: ${{ needs.approve.outputs.rid }}
+          NONCE: ${{ needs.approve.outputs.nonce }}
           OWNER_KID: ${{ vars.DW_OWNER_KID }}
+        shell: bash                                        # the same script on Linux, macOS and Windows runners (Git Bash there)
         run: |
-          python3 -m venv "$RUNNER_TEMP/dw"                # PEP 668: the runner's system Python may refuse a global pip install
-          # the verifier only from the Action's own hashed lock (deus-witness 0.2.122 and every package it pulls, by SHA-256); never an unpinned install in a job with id-token: write
-          "$RUNNER_TEMP/dw/bin/pip" install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$GITHUB_WORKSPACE/dw-action/requirements-verify.txt"
-          "$RUNNER_TEMP/dw/bin/deus-witness-verify-release" "release-receipt/$RID.dwr" --owner-kid="$OWNER_KID" \
+          # Windows runners: a venv keeps its programs in Scripts\ (bin/ elsewhere), and python3 may be absent: python is the fallback
+          t="$RUNNER_TEMP" b=bin
+          if [ "$RUNNER_OS" = Windows ]; then t="$(cygpath -u "$RUNNER_TEMP")" b=Scripts; fi
+          py=python3; "$py" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null || py=python
+          "$py" -I -m venv "$RUNNER_TEMP/dw"               # PEP 668: the runner's system Python may refuse a global pip install
+          # the verifier only from the Action's own hashed lock (deus-witness 0.2.127 and every package it pulls, by SHA-256); never an unpinned install in a job with id-token: write
+          "$t/dw/$b/python" -I -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$GITHUB_WORKSPACE/dw-action/requirements-verify.txt"
+          "$t/dw/$b/deus-witness-verify-release" "release-receipt/$RID.dwr" --owner-kid="$OWNER_KID" --nonce="$NONCE" \
             --repo="$GITHUB_REPOSITORY" --repo-id="$GITHUB_REPOSITORY_ID" --repo-owner-id="$GITHUB_REPOSITORY_OWNER_ID" \
             --ref="$GITHUB_REF" --sha="$GITHUB_SHA" --version="${GITHUB_REF_NAME#v}" --dest=pypi:YOUR-PACKAGE -- dist/*
       - uses: pypa/gh-action-pypi-publish@release/v1     # pin a commit SHA
@@ -209,8 +378,9 @@ same name. To upgrade, repeat with the new release and read its notes first.
 
 1. The step hashes the files, gets a GitHub OIDC token for `<server>/agents/<agent>`, and sends the request with a fresh random
    `nonce` (16 bytes). The server takes repository, ref and commit from the token only.
-2. The job summary shows **Approve or deny ra_...** (a link to `<server>/release/<rid>`), the version, destination and every file
-   with its SHA-256 and size, and the time after which nothing is published.
+2. The log and the run's annotations show the link at once (`release ra_... waits for approval: <server>/release/<rid>`). The job
+   summary (**Approve or deny ra_...**, the version, destination and every file with its SHA-256 and size, and the time after
+   which nothing is published) appears when the step ends.
 3. The approval page shows the release (repository, commit, files, destination, time left, who may approve). Approve needs Touch ID
    / Face ID; Deny needs nothing. Each release needs one approval from anyone on the list.
 4. The step polls every 5 seconds. On approval it takes the receipt once (the request becomes `used`), checks it, writes it and
@@ -228,10 +398,10 @@ same name. To upgrade, repeat with the new release and read its notes first.
 | `server` | no | `https://witness.sipkigroup.com` | The Deus Witness server. Must be `https://`. |
 | `version` | no | the tag without a leading `v` | The version the destination will show. On a run that is not on a tag, give it. |
 | `ttl` | no | `3600` | Lifetime of the request and the longest wait for a decision, seconds, 60 to 86400. |
-| `tsa-roots` | no | `""` | Root certificate file(s) of time-stamp authorities you trust (PEM/DER). With them the RFC 3161 time-stamp in the receipt decides whether an approval came before a key was revoked. The default client has what it needs (the `verify` extra is in the hashed list). |
+| `tsa-roots` | no | `""` | Root certificate file(s) of time-stamp authorities you trust (PEM/DER). With them the RFC 3161 time-stamp in the receipt decides whether an approval came before a key was revoked. The default client has what it needs (the `verify` extra is in the hashed list). The hosted server `witness.sipkigroup.com` puts no time-stamp into receipts today (see [What it does not prove](#what-it-does-not-prove)), so against it this input changes nothing. |
 | `receipt-dir` | no | `release-receipt` | Where the verified receipt is written. |
 | `artifact-name` | no | `release-receipt` | Name of the uploaded artifact. |
-| `client` | no | `""` | Where `deus-witness-verify-release` comes from, into a private venv of the job. Empty: `requirements-verify.txt` of this action (deus-witness 0.2.122, every file by SHA-256). Or the path of a `.whl` in your repository. A requirement string is refused. Skipped if the command is already on `PATH`. |
+| `client` | no | `""` | Where `deus-witness-verify-release` comes from, into a private venv of the job. Empty: `requirements-verify-min.txt` of this action (deus-witness 0.2.127 and what its checker imports, every file by SHA-256). Or the path of a `.whl` in your repository. A requirement string is refused. Skipped if the command is already on `PATH`. |
 | `audience` | no | `""` | The server's origin as the OIDC audience names it, when it is not `server`. |
 | `allow-http` | no | `false` | `true` only for a local test server over `http://`. Read from this input only, never from the job's environment. |
 | `wait` | no | `0` | Wait for a decision at most this long, seconds (0 = the ttl). |
@@ -248,6 +418,7 @@ workflow or in repository variables, never from a receipt or from the server at 
 | `status` | `approved`, `denied`, `expired`, `used` (already taken by another run) or `deadline` (no decision within `ttl`). |
 | `receipt` | Path of the verified receipt, `<receipt-dir>/<rid>.dwr` (CBOR, format `dw-release-receipt-2`). Set only on success. |
 | `nonce` | This run's nonce (32 hex). Not a secret: it is signed into the receipt. |
+| `version` | The approved version. |
 
 Next to the receipt the step writes `<rid>.json`: rid, signer kid, approver list hash, version, destination, nonce, repository name and
 ids, ref, commit, the files, and `check`, the full command to check the receipt later.
@@ -282,9 +453,21 @@ The step fails (exit 1) and the job stops; the publish step after it does not ru
 - `expired` or `deadline`: nobody decided within `ttl`;
 - `used`: another run already took this approval;
 - the receipt does not verify, or a file changed or was added while it was checked (`FILES_CHANGED`).
+- approved, but the owner paused this workflow's release requests (Dashboard) and did not resume them within the step's wait.
+  Paused after the approval, the step waits for Resume and then takes the same approval: nobody is asked again.
+  An approval withdrawn or expired while paused ends the wait at once, with the reason.
 
 In every one of these cases no receipt is written and no artifact is uploaded. A network or server error fails the step too (exit 2).
 To try again, re-run the job: it makes a new request.
+
+Exit codes of the step (the publish step after it runs only on 0):
+
+| Exit | Meaning | What to do |
+|---|---|---|
+| 0 | approved, and the receipt verified against the same files | nothing: the publish step runs |
+| 1 | refused: denied, expired, no decision in time, already used, or the receipt does not verify | read the job summary; re-run for a new request |
+| 2 | error: a wrong input, the network, or an answer of the server the step cannot use | read the `::error::` line of the log |
+| 4 | not set up yet: the first run of a repository that has no approver list (Quick start, step 1). Nobody was asked | expected once: on `/approvers.html` press **Use these numbers** under **Repositories that asked**, sign the list, re-run the job |
 
 ## Checking a receipt later (auditors)
 
@@ -302,7 +485,9 @@ deus-witness-verify-release ra_XXXXXXXXXXXXXXXX.dwr --owner-kid=<kid> \
 
 Replace the anchor placeholder (`--trust-head=<hash>|--owner-kid=<kid>`) with the value you pinned yourself; do not take it from
 `<rid>.json`. The check runs offline. The last line is `RESULT: VALID` (exit 0), `RESULT: INVALID <reason>` (exit 1) or
-`RESULT: NOT PROVEN` (exit 3: no anchor given, so who signed is not established). Facts you leave out are printed as "not compared".
+`RESULT: NOT PROVEN` (exit 3: no anchor given, so who signed is not established); exit 64 is a wrong argument (for example the
+anchor placeholder left in: `--trust-head: 64 hex characters`). `--at` is optional, though the usage line prints it among the others.
+Facts you leave out are printed as "not compared".
 Add `--seen-rid=<rid>` for every receipt you have already accepted to refuse reuse, and `--at=<unix time>` to check at the time of
 the publish rather than now.
 
@@ -314,6 +499,9 @@ the publish rather than now.
 - The files once more after the check, by the same patterns: a file changed or added meanwhile is refused.
 - Everything from the server (rid, link, texts) is checked or escaped before it reaches a file name, an output or the log. The poll
   token is masked in the log and never written.
+- Not the signing origin. The step does not pass `--signing-origin` to the verifier, and neither does the publish job of the example.
+  Its log says `signed at: https://witness.sipkigroup.com (NOT pinned ...)`. What that pin does and does not do, and how to add it to
+  your publish job: [What it does not prove](#what-it-does-not-prove), the item on a compromised server.
 
 ## Runners
 
@@ -323,6 +511,11 @@ by someone who checks the receipt against the files actually published. The appr
 If the job must run self-hosted: only on a private repository, ephemeral (one job, then removed), and check the published files
 against the receipt afterwards.
 
+`ubuntu-latest`, `macos-latest` and `windows-latest` run the same steps: the action's steps are `shell: bash` (on Windows the bash of
+Git for Windows), take `python3` or else `python`, and find the venv's programs in `bin/` or, on Windows, `Scripts\`. A `run:` step
+of your own on Windows needs `shell: bash` for the publish check above (there the default shell is PowerShell). Some publish actions
+run only on Linux (`pypa/gh-action-pypi-publish` is a container action): keep that job on `ubuntu-latest`.
+
 ## What it does not prove
 
 - **It is not a gate.** Whoever can edit the workflow can delete this step, or change `owner-kid`/`trust-head`. No registry we know of
@@ -330,12 +523,31 @@ against the receipt afterwards.
 - **Not that the files were built from the commit.** That is build provenance (SLSA, artifact attestations); this is a complement.
 - **Not that the files are safe**, or that the person read and understood them. The passkey device shows nothing; the person trusts the
   approval page. Look-alike names in ASCII (`rn`/`m`, `l`/`1`/`I`) and a version that differs from the tag are for the person to read.
+- **Not that the person saw this release, if our server is compromised.** Sign-in and approval are pages of one site, and a passkey
+  prompt looks the same for both. A server that is hostile and serves the person a changed page can obtain a valid signature over a
+  release the person never saw, while they believe they sign in. The receipt then verifies: it proves that a listed key signed these
+  exact files on `witness.sipkigroup.com`, not that a person read them. What we do about it on one site: the sign-in page signs a
+  value no server answer can turn into an approval (the attack needs a changed page, not just a changed answer), and every approval
+  and every change of the approver list is announced to all approvers, the signer included; these notices come from the same
+  server, so they catch misuse around it, not the server itself. If you need more than that, add a rule our server cannot satisfy:
+  put the publish job in a GitHub environment with required reviewers. ([SPEC 4.3](https://witness.sipkigroup.com/dl/spec/release/SPEC.md), "One origin".)
+
+  The verifier has a pin for this, `--signing-origin`: with it, the approval and every change of the approver list after your
+  `trust-head` must have been signed on a page of the origin you name, else `RESULT: INVALID RELEASE_ORIGIN`. Neither this step nor
+  the example publish job passes it, and today it would not help: sign-in and approval are both on `https://witness.sipkigroup.com`,
+  so pinning that origin does not tell the two apart (THREAT-MODEL.md row T9 stays *Open*). It is there for a separate signing page
+  on another name, which does not exist. If you want the pin anyway, add `--signing-origin=https://witness.sipkigroup.com` to the
+  `deus-witness-verify-release` line of your publish job: a receipt signed on any other origin then stops the publish.
 - **Not what happens after the step.** The publish step must upload the same paths and should check the receipt again right before
   uploading (the example does); the moment between that check and the upload stays open.
 - **Not single use across runs.** The step keeps no list of used approvals. A re-run of a later job (for example `publish`) can reuse
   the receipt of the earlier `approve` job for the same files, version and destination, inside its window (at most 24 h).
 - **Not the runner.** The receipt names repository, ref and commit, not the machine (see [Runners](#runners)).
-- **Not time, without a time-stamp authority you trust.** Expiry is checked by whoever consumes the receipt.
+- **Not time, without a time-stamp authority you trust.** Expiry is checked by whoever consumes the receipt. The hosted server
+  `witness.sipkigroup.com` asks no time-stamp authority today (it runs with `DW_RELEASE_TSA=off`), so its receipts carry no
+  time-stamp. For you that means: `tsa-roots` and `--time-from-token` have nothing to check; a later audit checks the window against
+  a time somebody names (`--at`, e.g. the upload time the registry shows); and if a key is revoked later, a verifier that is given
+  the revoking list refuses every receipt that key signed, the honest ones from before the revocation included.
 - **Not that an approver still belongs to your team.** Someone removed from your GitHub organization, whose passkey is still on the
   approvers list, can still approve, and the receipt is valid. The key must be revoked in the list: on `/approvers.html` the
   account owner presses **Remove…** next to that approver (shown when the list has two or more) and the new version of the list is
@@ -344,25 +556,38 @@ against the receipt afterwards.
 The full list is section 7 of the [specification](https://witness.sipkigroup.com/dl/spec/release/SPEC.md) (format
 `dw-release-approval-2`, receipt `dw-release-receipt-2`).
 
+Who you end up trusting for what, what a compromised server, a stolen phone or a stolen GitHub account can do, and what is still
+open: [THREAT-MODEL.md](THREAT-MODEL.md). To report a vulnerability: [SECURITY.md](SECURITY.md).
+
 ## Tested so far
 
-On 22 December 2026, on github.com, GitHub-hosted runners (`ubuntu-latest`), the hosted server witness.sipkigroup.com, the
-verifier installed from PyPI (deus-witness 0.2.122), a private repository:
+All on github.com, in private repositories, against the hosted server witness.sipkigroup.com, with the verifier installed from the
+action's hashed lock (`requirements-verify.txt`). The approver was an automated browser with a virtual passkey, using the pages a
+person uses (sign-up, `/approvers.html`, the Dashboard, the release page); not yet a real phone, and not yet a person who is not
+one of us. The action ran from a copy inside the test repository, not yet from its published address.
 
-- approved: the receipt was checked `RESULT: VALID` 2 seconds after the decision, the publish job checked it
-  again and published two files and the receipt to a GitHub Release;
-- denied: the job failed 4 seconds after the decision, nothing was published, no receipt artifact;
-- nobody decided (ttl 900): the job failed after the ttl, nothing was published;
-- the receipt checked offline: `VALID`, and `INVALID` with a changed file, another nonce, a reused request id, another
-  repository id and another approver key, each with its own reason.
+- **Approve, on GitHub-hosted runners** (23 December 2026, deus-witness 0.2.124 and 0.2.125): `ubuntu-latest`, `macos-latest`
+  and `windows-latest`, each `RESULT: VALID` in the approve job and again in the publish job, and a GitHub Release made. The
+  release appeared on the approver's Dashboard under **Releases waiting for you** 14 to 28 seconds after the step started
+  (once 42 seconds, on a slow Windows runner).
+- **A file changed after the approval**: the publish job's check said `RESULT: INVALID RELEASE_ARTIFACT_HASH`, the job failed, no
+  release (on all three systems).
+- **Denied** (ubuntu, macOS): the job failed 2 to 5 seconds after Deny, no receipt, the publish job did not run. **Nobody decided**
+  (ttl 60, ubuntu, macOS): the job failed after about 60 seconds with `expired`, nothing published.
+- **The limit of one repository**: a sixth request within the hour was refused (`429 RELEASE_RATE_REPO`, "the server asks to
+  wait ... s"), the step failed with exit 2 and nothing was asked.
+- **A first-time publisher's path, by this README** (23 December 2026, `ubuntu-latest`, client 0.2.126; the walker was
+  handed the folder of the action and fixed the publish job by hand, the two places this README now answers): sign-up,
+  **Connect GitHub Actions**, the workflow from the page; the first run stopped with exit 4 ("expected on the first run");
+  **Repositories that asked**, **Use these numbers**, **Add me as an approver**, **Sign and save approver list**; the re-run
+  appeared on the Dashboard in 25 seconds and was approved; `VALID` in approve and in publish, a GitHub Release made; about 5
+  minutes in all. The same path with a file changed in the publish job: `INVALID RELEASE_ARTIFACT_HASH`, no release.
+- **The receipt checked offline** by an auditor with deus-witness from PyPI: `VALID`; and `INVALID` with a changed file,
+  another nonce, a reused request id, another repository id and another approver key, each with its own reason; `NOT PROVEN`
+  without an anchor.
 
-The approver in these runs was an automated browser with a virtual passkey. The action ran from a copy inside the test
-repository (`uses: ./...`), not yet by the address `sipkigroup/release-approval@<FULL-COMMIT-SHA>`. The approver took the link
-from a helper step of the test workflow: while the step waited, GitHub's API showed the link nowhere (the Dashboard listing
-came later and has not run on the hosted server yet). Earlier the same day the same flow ran on a self-hosted runner against a
-local server. Not run yet: a publish to PyPI, npm or ghcr, and a time-stamp authority (`tsa-roots`). In these runs the step
-installed the verifier by name from PyPI; its install from the hashed lock (`requirements-verify.txt`), added the same evening, has
-not run on GitHub yet.
+Not run yet: a publish to PyPI, npm or ghcr, and a time-stamp authority (`tsa-roots`). Denied and expired on `windows-latest`
+were not run (the same code waits there).
 
 ## Reporting a vulnerability
 

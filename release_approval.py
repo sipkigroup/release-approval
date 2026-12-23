@@ -9,7 +9,8 @@
 Default is refusal: denied, expired, the deadline passed, a receipt that does not verify (a file changed after it was hashed, another
 signer than --owner-kid, another commit ...), any error -> exit != 0 and no receipt file.
 Exit: 0 approved and verified | 1 refused (denied / expired / deadline / receipt INVALID or NOT PROVEN) | 2 error (usage, network,
-server answer). Standard library only; the only other program is the verifier of the deus-witness client.
+server answer) | 4 not set up yet: the first run of a repository with no approver list (expected once; sign the list on the
+approvers page, run again). Standard library only; the only other program is the verifier of the deus-witness client.
 The poll token is a secret of this run: masked in the log, never printed, never written.
 SPEC n below = section n of the specification of dw-release-approval-2 (contract/release/SPEC.md of Deus Witness)."""
 import argparse
@@ -29,7 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-EXIT_OK, EXIT_REFUSED, EXIT_ERROR = 0, 1, 2
+EXIT_OK, EXIT_REFUSED, EXIT_ERROR, EXIT_SETUP = 0, 1, 2, 4
 UA = "deus-witness-release-action/1"
 MAX_FILES = 256
 MAX_ANSWER = 8 << 20                                   # bytes of one server answer (a receipt of 64 registries is < 2 MB)
@@ -68,7 +69,7 @@ def annotate(kind, s):
 def env_file(name, text):
     p = os.environ.get(name)
     if p:
-        with open(p, "a", encoding="utf-8") as f:
+        with open(p, "a", encoding="utf-8", newline="") as f:    # LF as written, also on Windows (text mode would write CRLF)
             f.write(text)
 
 
@@ -123,14 +124,43 @@ def dest_of(s):
     return {"registry": reg, "name": name}
 
 
-def version_of(given):
+TF_SHOW_MAX = 160 * 1024     # the server's cap on changes.json (server/app/tfdeploy.py SHOW_MAX)
+
+
+def version_of(given, dest=None):
     if given:
         return given
+    if dest and dest.get("registry") == "terraform":
+        # a deployment (an experiment, off on the hosted server) names its plan run; the apply job is given the same value
+        run_id, attempt = os.environ.get("GITHUB_RUN_ID"), os.environ.get("GITHUB_RUN_ATTEMPT") or "1"
+        if run_id:
+            return "plan-%s-%s" % (run_id, attempt)
+        raise Fail(EXIT_ERROR, "version: give the input `version` (no GITHUB_RUN_ID to name the plan run)")
     ref = os.environ.get("GITHUB_REF", "")
     if ref.startswith("refs/tags/"):
         tag = ref[len("refs/tags/"):]
         return tag[1:] if tag[:1] == "v" and tag[1:2].isdigit() else tag
     raise Fail(EXIT_ERROR, "version: give the input `version` (this run is not on a tag: %s)" % (ref or "no GITHUB_REF"))
+
+
+def tf_show(files):
+    """A deployment (an experiment, off on the hosted server): dest terraform -> exactly two files, one of them changes.json; -> its text for the request (`show`). The
+    server refuses it unless its SHA-256 is the one of the file being approved; the apply job rebuilds it from the plan."""
+    names = [f["name"] for f in files]
+    if len(files) != 2 or "changes.json" not in names:
+        raise Fail(EXIT_ERROR, "destination terraform: files must be exactly the saved plan and changes.json "
+                               "(deus-witness-tf-changes --plan tfplan -o changes.json), found: %s" % ", ".join(names))
+    f = files[names.index("changes.json")]
+    with open(f["path"], "rb") as h:
+        raw = h.read(TF_SHOW_MAX + 1)
+    if len(raw) > TF_SHOW_MAX:
+        raise Fail(EXIT_ERROR, "changes.json is larger than %d bytes: split the plan (fewer resources per apply)" % TF_SHOW_MAX)
+    if hashlib.sha256(raw).hexdigest() != f["sha256"]:
+        raise Fail(EXIT_ERROR, "changes.json changed while it was read")
+    try:
+        return raw.decode("ascii")
+    except UnicodeDecodeError:
+        raise Fail(EXIT_ERROR, "changes.json is not ASCII: not made by deus-witness-tf-changes")
 
 
 # ---------------------------------------------------------------- HTTP
@@ -204,6 +234,30 @@ def verifier_cmd(given):
     return [sys.executable, "-m", "deus_witness.verify_release"]
 
 
+def checker_env():
+    """The environment of the checker: this step's, without any PYTHON* variable. The checker is a console script of a venv,
+    its Python is not started with -I: with PYTHONPATH of the job (an honest `env: PYTHONPATH: src` is enough) a module of that
+    folder named like one of the checker's would be imported before the one installed by hash, after the probe (which runs with
+    -I) said the checker loads. PYTHONUTF8: the checker's output is read as UTF-8 on every runner."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PYTHON")}
+    env["PYTHONUTF8"] = "1"
+    return env
+
+
+_FULL_SHA = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+
+
+def ref_warning(ref):
+    """-> a warning when the workflow names this Action by a tag or a branch (`@v1`, `@v1.0.0`, `@main`, a short SHA), else None.
+    Whoever controls the Action's repository can move a tag to other code; a full commit SHA cannot be moved. Empty: a local
+    action (`uses: ./...`), nothing to say."""
+    if not ref or _FULL_SHA.match(ref):
+        return None
+    return ("this Action is used by the ref '%s', which is not a full commit SHA: a tag or a branch can be moved to other code that "
+            "then runs in this job with its OIDC token. Pin the full commit SHA of a release (README, Pin the full commit SHA)"
+            % re.sub(r"[^\x21-\x7e]", "?", ref)[:80])
+
+
 def run_facts(dest, version, nonce):
     """The facts of THIS run as options of deus-witness-verify-release, in one order: the check of this step and the command written
     next to the receipt for a later auditor (without the nonce nobody can bind the approval to the run independently of the
@@ -226,7 +280,7 @@ def verify(cmd, receipt_path, a, files, dest, version, nonce, at=None):
     argv += ["%s=%s" % kv for kv in run_facts(dest, version, nonce)]
     argv += ["--"] + [f["path"] for f in files]          # a file named like an option stays a file
     try:
-        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120, env=checker_env())
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Fail(EXIT_ERROR, "verifier %s: %s" % (argv[0], e))
     out = r.stdout.decode("utf-8", "replace")
@@ -255,15 +309,20 @@ def run(a):
         raise Fail(EXIT_ERROR, "owner-kid or trust-head: the anchor, pinned out of band (the passkey thumbprint you accept, or the "
                                "SHA-256 of a registry version you trust); without it a receipt proves nothing (anyone can sign with "
                                "a registry of their own)")
+    w = ref_warning(os.environ.get("DW_ACTION_REF", ""))
+    if w:
+        annotate("warning", w)
     server = a.server.rstrip("/")
     if not server.startswith("https://") and not a.allow_http:
         raise Fail(EXIT_ERROR, "server must be https:// (%s)" % server)
     if not a.agent:
         raise Fail(EXIT_ERROR, "agent: the agent id of this repository's CI in Deus Witness (ag_...)")
-    dest, version = dest_of(a.dest), version_of(a.version)
+    dest = dest_of(a.dest)
+    version = version_of(a.version, dest)
     if not 60 <= a.ttl <= 86400:
         raise Fail(EXIT_ERROR, "ttl: 60..86400 seconds")
     files = files_of(a.files)
+    show = tf_show(files) if dest["registry"] == "terraform" else None
     log("files to approve (%d):" % len(files))
     for f in files:
         log("  %s  %s  %d" % (f["sha256"], f["name"], f["size"]))
@@ -276,6 +335,9 @@ def run(a):
     tok = oidc_token("%s/agents/%s" % ((a.audience or server).rstrip("/"), a.agent))      # the agent-scoped audience
     body = {"oidc_token": tok, "agent": a.agent, "version": version, "dest": dest, "ttl": a.ttl, "nonce": nonce,
             "artifacts": [{k: f[k] for k in ("name", "sha256", "size")} for f in files]}
+    if show is not None:
+        body["show"] = show
+    output("version", version)
     for attempt in range(RATE_TRIES):       # 429 RELEASE_RATE says when (retry_after): wait that long, a few times, then refuse
         st, j = http("POST", server + "/v1/release/request", body)
         if st != 429 or attempt == RATE_TRIES - 1:
@@ -288,6 +350,20 @@ def run(a):
         log("the server asks to slow down (429): trying again in %d s (try %d of %d)" % (wait, attempt + 2, RATE_TRIES))
         time.sleep(wait)
         body["oidc_token"] = oidc_token("%s/agents/%s" % ((a.audience or server).rstrip("/"), a.agent))      # a fresh token: the old one may have aged
+    if st == 403 and isinstance(j, dict) and j.get("error") == "RELEASE_REPO_FOREIGN" and j.get("first_run") is True:
+        # the Quick start's first run: no approver list yet, so nobody was asked and nothing may be published. Not an error of the
+        # network or the server (exit 2): its own code, and the next step in words. The address is the one this step was given.
+        page = "%s/approvers.html" % (a.audience or server).rstrip("/")
+        repo = os.environ.get("GITHUB_REPOSITORY") or "this repository"
+        summary(["### First run: confirm this repository", "",
+                 "Expected on the first run: `%s` has no approver list yet, so nobody was asked and nothing may be published." % span(repo), "",
+                 "1. Open %s and find `%s` under **Repositories that asked**." % (page, span(repo)),
+                 "2. Press **Use these numbers**, then **Add me as an approver** and **Sign and save approver list** (your passkey).",
+                 "3. Run this job again: the release then waits for your approval."])
+        raise Fail(EXIT_SETUP, "expected on the first run: %s has no approver list yet, so nothing was asked and nothing is published. "
+                               "Open %s, find it under Repositories that asked, press Use these numbers, Add me as an approver and Sign "
+                               "and save approver list, then run this "
+                               "job again (exit 4)" % (repo, page))
     if st != 200 or not isinstance(j, dict) or not all(isinstance(j.get(k), str) for k in ("rid", "poll_token", "approve_url")):
         raise Fail(EXIT_ERROR, "release request refused: %s" % err_text(st, j))
     rid, poll, link, exp = j["rid"], j["poll_token"], j["approve_url"], j.get("exp")
@@ -319,11 +395,12 @@ def run(a):
     limit = min(a.wait if a.wait else a.ttl, a.ttl) + 5
     if isinstance(exp, int):
         limit = min(limit, max(0, exp - int(time.time())) + 5)
-    status, net_errors = "reserved", 0
+    status, net_errors, decided = "reserved", 0, None
     while True:
         st, j = http("GET", "%s/v1/release/request/%s" % (server, rid), bearer=poll)
         if st == 200 and isinstance(j, dict) and j.get("status") in ("reserved", "approved", "denied", "expired", "used"):
             status, net_errors = j["status"], 0
+            decided = j.get("decided_at")
             if status != "reserved":
                 break
         elif st >= 500 or st == 429:
@@ -343,7 +420,57 @@ def run(a):
         summary(["", "**Refused: %s.** Nothing may be published." % why])
         raise Fail(EXIT_REFUSED, "release %s: %s" % (rid, why))
 
-    st, j = http("POST", "%s/v1/release/request/%s/claim" % (server, rid), bearer=poll)
+    # Approved, then the owner paused this workflow's CI connection before the claim -> 403 AGENT_FROZEN. The
+    # server keeps the approval approved (the person's signature stands, claim() of release.py) and hands it out after Resume. This
+    # step held the only poll token of that approval: failing here made a re-run ask again under a new rid, a second signature for the
+    # same files. So it waits for Resume within its own wait (the same deadline as the wait for the decision), asking the claim again;
+    # the claim stays single use (approved -> used under the server's lock) and stays this run's (its poll token, its nonce).
+    # The wait asks every poll-interval for up to the whole wait. One 5xx / 429 of a proxy or a restarting server in that time must
+    # not end the step (a re-run would ask the person again): while paused, such an answer is forgiven as the wait for the decision
+    # forgives it (10 in a row). A paused claim says only AGENT_FROZEN, also for an approval withdrawn or expired meanwhile, so the
+    # step asks the status too: an approval that is no longer `approved` ends the wait at once, with the reason (and the server
+    # writes the withdrawal then, not at some later Resume).
+    paused, blips = False, 0
+    while True:
+        st, j = http("POST", "%s/v1/release/request/%s/claim" % (server, rid), bearer=poll)
+        frozen = st == 403 and isinstance(j, dict) and j.get("error") == "AGENT_FROZEN"
+        if frozen:
+            blips = 0
+        elif paused and (st >= 500 or st == 429) and blips < 10:
+            blips += 1
+        else:
+            break
+        left = limit - (time.monotonic() - t0)
+        if not paused:
+            paused = True
+            msg = ("Approved, but release requests of this workflow are paused in Deus Witness (Dashboard, CI connection; "
+                   "the server answers 403 AGENT_FROZEN). "
+                   "Nothing is handed out while paused. This step waits up to %d s for Resume, then takes THIS approval: "
+                   "nobody is asked again." % max(0, int(left)))
+            log(msg)
+            annotate("warning", msg)
+        if left <= 0:
+            if not frozen:
+                break                   # the last answer was not the pause: said below as the claim's refusal
+            summary(["", "**Refused: approved, but release requests of this workflow stayed paused** (no Resume within %d s). "
+                     "Nothing may be published. The approval of %s was not used; a re-run of the job asks again." % (limit, rid)])
+            raise Fail(EXIT_REFUSED, "release %s: approved, but this workflow's release requests stayed paused in Deus Witness "
+                                     "(403 AGENT_FROZEN, no Resume within %d s); nothing is published. Resume them on the Dashboard and run the job "
+                                     "again: it asks again" % (rid, limit))
+        if frozen:
+            s2, j2 = http("GET", "%s/v1/release/request/%s" % (server, rid), bearer=poll)
+            if s2 == 200 and isinstance(j2, dict) and j2.get("status") in ("denied", "expired", "used"):
+                code = j2.get("withdrawn")
+                code = code if isinstance(code, str) and re.fullmatch(r"[A-Z_]{1,40}", code) else None
+                why = ("the approval was withdrawn while this workflow was paused (%s)" % code if j2["status"] == "denied" and code
+                       else {"denied": "the approval was closed while this workflow was paused", "used": "already used by another run",
+                             "expired": "the approval expired while this workflow was paused"}[j2["status"]])
+                output("status", j2["status"])
+                summary(["", "**Refused: %s.** Nothing may be published. A re-run of the job asks again." % why])
+                raise Fail(EXIT_REFUSED, "release %s: %s; nothing is published" % (rid, why))
+        time.sleep(min(a.poll_interval, max(0.1, left)))
+    if paused and st == 200:
+        log("resumed: the approval of %s is handed out" % rid)
     if st != 200 or not isinstance(j, dict) or j.get("status") != "used" or not isinstance(j.get("receipt"), dict):
         raise Fail(EXIT_REFUSED if st == 409 else EXIT_ERROR, "claim refused: %s" % err_text(st, j))
     rc = j["receipt"]
@@ -357,7 +484,12 @@ def run(a):
     tmp = os.path.join(a.out, ".%s.dwr.unverified" % rid)
     with open(tmp, "wb") as f:
         f.write(raw)
-    at = int(time.time())      # the moment this step checks the receipt -- inside the payload's window
+    # --at: the moment the approval was stored (the server's decided_at), the same number the release page puts in its command, so
+    # the person and the log show one command. It only chooses the instant the window is checked at; the verifier still refuses an
+    # instant outside the signed window. No such number from the server (an older one), or one in the future: this step's clock.
+    at = int(time.time())
+    if isinstance(decided, int) and not isinstance(decided, bool) and 0 < decided <= at:
+        at = min(decided, exp - 1) if isinstance(exp, int) else decided
     code, out = verify(verifier_cmd(a.verifier), tmp, a, files, dest, version, nonce, at)
     last = out.strip().splitlines()[-1] if out.strip() else ""
     if code == 0 and last == "RESULT: VALID":
@@ -385,7 +517,7 @@ def run(a):
     os.replace(tmp, final)
     facts = run_facts(dest, version, nonce)
     # the anchor stays a placeholder: it must come out of band (SPEC 7 item 8), not from a file this run wrote.
-    # --at: the time this step checked it; without it an auditor's clock after the ttl says RELEASE_EXPIRED on a lawful receipt
+    # --at: the moment of the approval (above), as on the release page; without it an auditor's clock after the ttl says RELEASE_EXPIRED
     check = " ".join([shlex.quote("deus-witness-verify-release"), shlex.quote(os.path.basename(final)), "--trust-head=<hash>|--owner-kid=<kid>",
                       "--at=%d" % at] + [shlex.quote("%s=%s" % kv) for kv in facts] + ["--"] + [shlex.quote(x["name"]) for x in files])
     fd = dict(facts)
@@ -417,12 +549,22 @@ def how_to_check(rid):
     art = os.environ.get("DW_ARTIFACT_NAME") or "release-receipt"
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     get = "gh run download %s -n %s" % (run_id, shlex.quote(art)) if run_id.isdigit() else "the run page, Artifacts"
+    # the person who reads this log may be on the runner's OS: on Windows a venv keeps its programs in Scripts\ and `python3`
+    # may be the Microsoft Store stub (L3 23.12, windows-latest: the hint gave POSIX commands only)
+    if os.environ.get("RUNNER_OS") == "Windows":
+        inst = "`python -m venv dw && dw\\Scripts\\pip install deus-witness==0.2.127` (Windows; on macOS/Linux: " \
+               "`python3 -m venv dw && dw/bin/pip install deus-witness==0.2.127`)"
+        pre = "`dw\\Scripts\\` (Windows; `dw/bin/` on macOS/Linux)"
+    else:
+        inst = "`python3 -m venv dw && dw/bin/pip install deus-witness==0.2.127` (on Windows: " \
+               "`python -m venv dw && dw\\Scripts\\pip install deus-witness==0.2.127`)"
+        pre = "`dw/bin/` (on Windows `dw\\Scripts\\`)"
     return ["Download the artifact `%s` of this run (`%s`): it holds `%s.dwr` and `%s.json`." % (art, get, rid, rid),
             "Put the published files next to `%s.dwr`, under the same names." % rid,
-            "Install the checker once: `python3 -m venv dw && dw/bin/pip install 'deus-witness>=0.2.122'`.",
-            "Run `check` with `dw/bin/` in front; replace `--trust-head=<hash>|--owner-kid=<kid>` with `--owner-kid=` your passkey's "
-            "owner-kid as shown on your approvers page (or `--trust-head=` the list fingerprint there). Take it from that page, not from "
-            "this log. The release page shows the whole command after you approve. The last line must be `RESULT: VALID`."]
+            "Install the checker once: %s." % inst,
+            ("Run `check` with %s in front; replace `--trust-head=<hash>|--owner-kid=<kid>` with `--owner-kid=` your passkey's "
+             "owner-kid as shown on your approvers page (or `--trust-head=` the list fingerprint there). Take it from that page, not from "
+             "this log. The release page shows the whole command after you approve. The last line must be `RESULT: VALID`.") % pre]
 
 
 def parser():
@@ -456,7 +598,7 @@ def main(argv=None):
     try:
         return run(a)
     except Fail as f:
-        annotate("error", str(f))
+        annotate("notice" if f.code == EXIT_SETUP else "error", str(f))      # the first run is a step, not an error; the step still fails
         return f.code
 
 

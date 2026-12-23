@@ -6,7 +6,7 @@
 # against the same files -> this step fails, so a publish step after it does not run.
 # release_approval.py sits next to this file ($GITHUB_ACTION_PATH).
 name: Deus Witness release approval
-description: "A person approves the exact release files with a passkey before you publish. You keep a signed receipt to check offline."
+description: "Require a human approval before release: a person approves the exact files with a passkey. Signed receipt, checked offline."
 branding:
   icon: shield
   color: gray-dark
@@ -53,7 +53,7 @@ inputs:
     required: false
     default: release-receipt
   client:
-    description: "Where deus-witness-verify-release comes from, into a private venv of this job. Empty (default): requirements-verify.txt of this Action, deus-witness 0.2.122 and every package it pulls by exact version and SHA-256 (pip --require-hashes --only-binary :all:). Or the path of a deus-witness wheel kept in your repository (e.g. ci/deus_witness-0.2.123-py3-none-any.whl): the wheel as is, what it needs from the same hashed list. A requirement (deus-witness>=X) is refused: it would install code nobody pinned. Skipped if the command is already on PATH."
+    description: "Where deus-witness-verify-release comes from, into a private venv of this job. Empty (default): requirements-verify-min.txt of this Action, deus-witness 0.2.127 and the packages its release checker imports, by exact version and SHA-256 (pip --no-deps --require-hashes --only-binary :all:), then a probe that the checker loads, before anybody is asked. Or the path of a deus-witness wheel kept in your repository (e.g. ci/deus_witness-0.2.123-py3-none-any.whl): the wheel as is, what it needs from the full hashed list (requirements-verify.txt). A requirement (deus-witness>=X) is refused: it would install code nobody pinned. Skipped if the command is already on PATH."
     required: false
     default: ""
   audience:
@@ -85,6 +85,9 @@ outputs:
   nonce:
     description: "This run's nonce (32 hex, not a secret: it is signed into the receipt). Check the receipt later with --nonce=<it>."
     value: ${{ steps.approve.outputs.nonce }}
+  version:
+    description: "The version that was approved."
+    value: ${{ steps.approve.outputs.version }}
 runs:
   using: composite
   steps:
@@ -95,40 +98,83 @@ runs:
         DW_CLIENT: ${{ inputs.client }}
       # a private venv: no PEP 668 refusal of a system Python (Homebrew, Debian), nothing left in the runner's own Python. The
       # verifier's path goes to the next step as a step output (not through PATH): the step that checks uses exactly this one.
-      # Never an unpinned `pip install deus-witness` in a job with id-token: write. The default is the Action's own lock
-      # (every file by SHA-256, wheels only: no build step runs); a wheel of your repository goes in as is (--no-deps) and what it needs
-      # comes from the same lock, by hash.
+      # Every Python here starts with -I: `python -m pip`, `-m venv` and `-c` otherwise put the current folder, the workspace,
+      # first on sys.path (a file pip.py, venv.py or shlex.py there would run in this job), and PYTHONPATH of the job as well.
+      # Never an unpinned `pip install deus-witness` in a job with id-token: write. The default is the Action's own lock of the
+      # checker alone (requirements-verify-min.txt: every file by SHA-256, wheels only: no build step runs); a wheel of your repository
+      # goes in as is (--no-deps) and what it needs comes from the full lock (requirements-verify.txt), by hash.
+      # Every runner GitHub hosts: `shell: bash` is Git for Windows' bash on Windows (docs.github.com, workflow syntax, `shell`). There
+      # a venv keeps its programs in Scripts\ as .exe (not bin/), `python3` may be missing or the Microsoft Store stub (exits 9009):
+      # the interpreter is the first of python3, python that RUNS as Python >= 3.10, and every path a Windows program gets (python,
+      # the verifier in the next step) is a Windows path (cygpath -w).
       run: |
+        case "${RUNNER_OS:-}" in
+          Windows) bin=Scripts exe=.exe ;;
+          *) bin=bin exe= ;;
+        esac
+        native() { if [ "${RUNNER_OS:-}" = Windows ]; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
+        posix() { if [ "${RUNNER_OS:-}" = Windows ]; then cygpath -u "$1"; else printf '%s\n' "$1"; fi; }
+        py0=
+        for c in python3 python; do
+          if "$c" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then py0=$c; break; fi
+        done
+        if [ -z "$py0" ]; then
+          echo "::error::no Python 3.10 or newer on this runner (tried python3, python): add actions/setup-python before this step"
+          exit 2
+        fi
         if v="$(command -v deus-witness-verify-release)"; then
           echo "verifier already on PATH: $v"
         else
-          lock="$GITHUB_ACTION_PATH/requirements-verify.txt"
-          venv="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dw-client.XXXXXX")"
+          ap="$(posix "$GITHUB_ACTION_PATH")"
+          lock="$ap/requirements-verify.txt"
+          minlock="$ap/requirements-verify-min.txt"
+          venv="$(mktemp -d "$(posix "${RUNNER_TEMP:-${TMPDIR:-/tmp}}")/dw-client.XXXXXX")"
           if [ -n "$DW_CLIENT" ] && { [ "${DW_CLIENT%.whl}" = "$DW_CLIENT" ] || [ ! -f "$DW_CLIENT" ]; }; then
             echo "::error::input client: leave it empty (deus-witness pinned by hashes in this Action) or give the path of a .whl file in your repository; a requirement such as deus-witness>=X would install code nobody pinned, in a job that can get OIDC tokens"
             exit 2
           fi
-          python3 -m venv "$venv"
-          py="$venv/bin/python"
+          "$py0" -I -m venv "$(native "$venv")"
+          py="$venv/$bin/python$exe"
           if [ -z "$DW_CLIENT" ]; then
-            "$py" -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$GITHUB_ACTION_PATH/requirements-verify.txt"
+            # the checker alone (requirements-verify-min.txt: blocks of the full lock, byte for byte; 7 packages, not 36: the
+            # install was 14-19 s of a Windows runner's wait before a person saw the request). --no-deps: deus-witness's metadata
+            # names mcp, httpx, pyyaml, which the checker never imports; every file is still taken by SHA-256, wheels only.
+            "$py" -I -m pip install --quiet --disable-pip-version-check --no-compile --no-deps --require-hashes --only-binary :all: -r "$(native "$minlock")"
+            # with --no-deps pip does not say whether the set is complete, and the checker imports its time-stamp module late (a
+            # failed import there is "no token can be accepted", silently): every module of its path is imported NOW, one signature
+            # checked. A missing package stops here, before anybody is asked.
+            if ! "$py" -I "$(native "$ap/verifier_probe.py")"; then
+              echo "::error::the release checker installed from requirements-verify-min.txt of this Action does not load on this runner (the line above names what is missing): no approval was asked. Give input client the path of a deus-witness wheel kept in your repository (its requirements then come from the full lock, requirements-verify.txt) and report this"
+              exit 2
+            fi
           else
-            "$py" -m pip install --quiet --disable-pip-version-check --no-deps -- "$DW_CLIENT"
-            if ! "$py" -m pip check >/dev/null 2>&1; then
+            "$py" -I -m pip install --quiet --disable-pip-version-check --no-compile --no-deps -- "$DW_CLIENT"
+            if ! "$py" -I -m pip check >/dev/null 2>&1; then
               awk '/^[^ #]/ { skip = ($0 ~ /^deus-witness[=[]/) } !skip' "$lock" > "$venv/deps.txt"
-              "$py" -m pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$venv/deps.txt"
-              "$py" -m pip check
+              "$py" -I -m pip install --quiet --disable-pip-version-check --no-compile --require-hashes --only-binary :all: -r "$(native "$venv/deps.txt")"
+              "$py" -I -m pip check
             fi
           fi
-          v="$venv/bin/deus-witness-verify-release"
+          v="$venv/$bin/deus-witness-verify-release$exe"
           if [ ! -x "$v" ]; then
-            echo "::error::the input client installed no deus-witness-verify-release (an older deus-witness): leave client empty or give a wheel of deus-witness 0.2.122 or newer"
+            echo "::error::the input client installed no deus-witness-verify-release (an older deus-witness): leave client empty or give a wheel of deus-witness 0.2.127 or newer"
             exit 2
           fi
           echo "verifier: $v"
-          "$py" -m pip list --format=freeze --disable-pip-version-check 2>/dev/null | grep -i '^deus-witness==' || true
+          # the installed version, for the log (a later reader greps deus-witness==X): the name of its .dist-info folder, no third start of
+          # pip (1.7 s on a Windows runner, 23.12). --no-compile above: no .pyc written for ~40 packages (a part of the install time on
+          # Windows); the verifier's own modules compile in memory when it runs, after the approval.
+          for d in "$venv"/[Ll]ib/site-packages/deus_witness-*.dist-info "$venv"/lib/python3*/site-packages/deus_witness-*.dist-info; do
+            if [ -d "$d" ]; then d="${d##*/deus_witness-}"; echo "deus-witness==${d%.dist-info}"; break; fi
+          done
         fi
-        python3 -c 'import shlex, sys; print("verifier=" + shlex.quote(sys.argv[1]))' "$v" >> "$GITHUB_OUTPUT"
+        # the next step's Python starts the verifier: a Windows path there. LF line ends written as bytes (print would write CRLF on
+        # Windows); a path with a line break would add a line of its own to GITHUB_OUTPUT: refused
+        "$py0" -I -c 'import shlex, sys
+        v, py = sys.argv[1], sys.argv[2]
+        if "\n" in v or "\r" in v:
+            sys.exit("a line break in the verifier path")
+        sys.stdout.buffer.write(("verifier=%s\npython=%s\n" % (shlex.quote(v), py)).encode("utf-8"))' "$(native "$v")" "$py0" >> "$GITHUB_OUTPUT"
     - name: Approval by a person, then the receipt checked against the files
       id: approve
       shell: bash
@@ -149,9 +195,15 @@ runs:
         DW_INPUT_ALLOW_HTTP: ${{ inputs.allow-http }}
         DW_INPUT_WAIT: ${{ inputs.wait }}
         DW_INPUT_POLL_INTERVAL: ${{ inputs.poll-interval }}
+        DW_PYTHON: ${{ steps.client.outputs.python }}
+        DW_ACTION_REF: ${{ github.action_ref }}
       # inputs reach the script only through env: no ${{ }} inside the script text (no injection through an input). Every DW_*
-      # name the script reads is set here, so none is inherited from the job (an earlier step's $GITHUB_ENV)
-      run: python3 "$GITHUB_ACTION_PATH/release_approval.py"
+      # name the script reads is set here, so none is inherited from the job (an earlier step's $GITHUB_ENV). DW_PYTHON: python3 or
+      # python, the one the step before found running (Windows runners have python). -X utf8: on Windows the log is not UTF-8 by
+      # default, a server message or a file name outside ASCII would stop the script (UnicodeEncodeError).
+      # -I: neither the job's PYTHONPATH nor a file next to the script (or in the workspace) is imported before the standard
+      # library; -X utf8 says what PYTHONUTF8 said (-I ignores every PYTHON* variable).
+      run: '"$DW_PYTHON" -I -X utf8 "$GITHUB_ACTION_PATH/release_approval.py"'
     - name: Keep the receipt
       if: success()
       # pinned by commit SHA (the tag is for people); this SHA ran green on GitHub-hosted runners on 18.11 and 21.11.2026.
