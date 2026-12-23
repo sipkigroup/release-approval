@@ -248,6 +248,10 @@ class HowToCheck(Base):
         self.assertRegex(steps[2], r"dw/bin/pip install deus-witness==[0-9]+\.[0-9]+\.[0-9]+`")   # one exact version, the one the lock names
         self.assertIn("not from this log", steps[3])
         self.assertTrue(steps[3].rstrip().endswith("`RESULT: VALID`."))
+        # the placeholder of `check` is one plain word: a shell that gets the line as it is reads nothing into it
+        self.assertEqual(ra.ANCHOR_PLACEHOLDER, "--owner-kid=PUT-YOUR-KID-HERE")
+        self.assertIn("`%s`" % ra.ANCHOR_PLACEHOLDER, steps[3])
+        self.assertNotRegex(steps[3], r"[<>|]")
 
     def test_defaults_without_a_run_id(self):
         steps = ra.how_to_check("ra_AAAAAAAAAAAAAAAA")
