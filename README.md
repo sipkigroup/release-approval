@@ -2,6 +2,9 @@
 
 **Require a human approval before a release: a person approves the exact files with a passkey, then your workflow publishes.**
 
+**Status (23 December 2026): early preview.** No outside users yet, and no outside audit (every attack so far was run by us:
+[THREAT-MODEL.md](THREAT-MODEL.md)). It is not a gate GitHub enforces: whoever edits the workflow can remove the step.
+
 For maintainers who publish from GitHub Actions (GitHub Releases, PyPI, npm, ghcr) and want a named person to say yes first, in a
 public or private repository, on any GitHub plan.
 
@@ -21,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
       - run: make dist                                   # your build
-      - uses: sipkigroup/release-approval@<FULL-COMMIT-SHA>   # the full commit SHA from the release page
+      - uses: sipkigroup/release-approval@752a3cdb086766254afb1d7a4810657d50908b3a   # the full commit SHA from the release page
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -31,10 +34,10 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
 ```
 
-**What it does not do.** It is not a gate GitHub enforces: whoever edits the workflow can delete the step. It does not prove the
-files were built from the commit (that is build provenance) or that they are safe. It depends on our server for every new approval
-(no uptime promise; if it is down the step fails and nothing is published). Receipts you hold check offline with an Apache-2.0
-verifier. Details: [What it does not prove](#what-it-does-not-prove), [THREAT-MODEL.md](THREAT-MODEL.md).
+**What it does not do.** Beyond not being a gate (above): it does not prove the files were built from the commit (that is build
+provenance) or that they are safe. It depends on our server for every new approval (no uptime promise; if it is down the step fails
+and nothing is published). Receipts you hold check offline with an Apache-2.0 verifier.
+Details: [What it does not prove](#what-it-does-not-prove), [THREAT-MODEL.md](THREAT-MODEL.md).
 
 Run end to end so far with `github-releases:` (see [Tested so far](#tested-so-far)); `pypi:`, `npm:` and `ghcr:` are accepted but not
 yet run against a real registry. The first run of a new repository fails on purpose (exit 4) until you sign your approver list
@@ -66,6 +69,9 @@ approvals are compared, with quotes from their documentation, on [the comparison
   20 release requests an hour for one workflow connection, and 5 an hour for one repository (every run and re-run of the step
   counts, the refused first run too). Over a limit the server says how long to wait: 2 minutes or less, and the step waits and
   tries again (3 tries in all); longer, and the step fails with exit code 2 and its log says in how many seconds to run again.
+- **Which runs may ask.** Only a run started by `push`, `workflow_dispatch`, `release` or `schedule`. A run started by any other
+  event (`pull_request_target`, `issue_comment`, `workflow_run`, `merge_group`, ...) is refused with `403 RELEASE_EVENT` and nobody
+  is asked: anyone can cause some of those events, and their token names your default branch.
 - **What our server gets.** For each file its name, size and SHA-256; the version and the destination; and what GitHub's OIDC token
   says about the run (repository, ref, commit, who started it). The step never uploads the files themselves.
 - **What you trust it for.** It serves the approval page on which the person reads the release, and it hands out the receipt. It
@@ -78,9 +84,9 @@ approvals are compared, with quotes from their documentation, on [the comparison
 
 ## Quick start
 
-The order, in short: sign up and press **Connect GitHub Actions** (step 1); add the workflow and push a tag (steps 2 and 3). That
-first run **fails on purpose**: the step exits with code 4, so GitHub shows the job as failed; nobody is asked and nothing is
-published. This is how Witness learns your repository's two numbers. Then, on `/approvers.html`, press
+The order, in short: sign up and press **Connect GitHub Actions** (step 1); add the workflow, for PyPI bind the publisher, and push
+a tag (steps 2 to 4). That first run **fails on purpose**: the step exits with code 4, so GitHub shows the job as failed; nobody is
+asked and nothing is published. This is how Witness learns your repository's two numbers. Then, on `/approvers.html`, press
 **Use these numbers**, add yourself and sign the list (step 1, *2. Repository*), and re-run the job: from then on every release
 waits for an approval.
 
@@ -113,7 +119,15 @@ ag_...` and `gh variable set DW_OWNER_KID --body <kid>`), with the values *Workf
 `/approvers.html`. Or write the two values into the file as the page does: they are not secrets. A variable that does not exist is
 an empty string, and the step then fails with a wrong input.
 
-**3. Release.** Push a tag (e.g. `v1.2.0`). Everyone on the approver list gets a phone notification (if turned on) and a message in the channels
+**3. Publishing to PyPI: bind the trusted publisher to the publish job (required).** On PyPI, in your project's Publishing
+settings, the GitHub trusted publisher must have **Environment name** = `pypi`, the `environment:` of the publish job in
+[Full example (GitHub-hosted runners, PyPI)](#full-example-github-hosted-runners-pypi). Why: without an environment PyPI accepts the
+OIDC token of any job of that workflow file, and the approve job holds `id-token: write`, so its token could publish before anybody
+approves. PyPI calls the environment optional (PyPI docs, *Adding a trusted publisher*: "In addition, you may optionally provide the
+name of a GitHub Actions environment"; "Configuring an environment is optional, but strongly recommended"); here it is not. Give
+`id-token: write` to no other job of that workflow that does not need it. Not publishing to PyPI: skip this step.
+
+**4. Release.** Push a tag (e.g. `v1.2.0`). Everyone on the approver list gets a phone notification (if turned on) and a message in the channels
 set up (Telegram, Slack, e-mail), and the release is listed on their Dashboard under **Releases waiting for you**. The step also prints
 the link in its log at once (`Approve or deny this release ...`); the job summary (**Release approval needed**) appears when the step ends. Open the link, check what is shown, press Approve and confirm with Touch ID / Face ID (Deny needs no passkey). The job
 continues within seconds; the receipt is uploaded as the artifact `release-receipt`. The log and the job summary then list the
@@ -134,14 +148,6 @@ steps to check the receipt yourself.
 > (`pip install --no-deps --require-hashes --only-binary :all:`; the runner's `python3`, or `python` where there is no `python3` (Windows), must be 3.10 or newer). The job holds `id-token: write`, so nothing unpinned runs in it: a substituted
 > or newer package is refused by its hash. The other way is `client:` = the path of a `deus-witness` wheel kept in your repository
 > (installed as is; what it needs comes from the same hashed list). A requirement such as `deus-witness>=X` is refused.
-
-> **PyPI Trusted Publishing: bind the publisher to the publish job's environment.** A PyPI trusted publisher for GitHub is the
-> repository owner, the repository and the workflow file; the GitHub Actions environment is optional (PyPI docs, *Adding a trusted
-> publisher*: "In addition, you may optionally provide the name of a GitHub Actions environment"; "Configuring an environment is
-> optional, but strongly recommended"). Without it PyPI accepts an OIDC token from any job of that workflow file, and the `approve` job
-> has `id-token: write`: its token would publish without the person's approval. In the publisher settings on PyPI set Environment
-> name = `pypi` (the `environment:` of the publish job below), and give `id-token: write` to no other job of that workflow that does
-> not need it.
 
 ## Full example (GitHub Releases)
 
@@ -179,12 +185,12 @@ jobs:
       rid: ${{ steps.dw.outputs.rid }}
       nonce: ${{ steps.dw.outputs.nonce }}
     steps:
-      - uses: actions/download-artifact@v4     # a tag: pin its commit SHA
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: dist
           path: dist/
       - id: dw
-        uses: sipkigroup/release-approval@<FULL-COMMIT-SHA>   # the release you picked (Pin the full commit SHA)
+        uses: sipkigroup/release-approval@752a3cdb086766254afb1d7a4810657d50908b3a   # the release you picked (Pin the full commit SHA)
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -201,14 +207,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           repository: sipkigroup/release-approval
-          ref: <FULL-COMMIT-SHA>      # the same full commit SHA as in the approve job
+          ref: 752a3cdb086766254afb1d7a4810657d50908b3a      # the same full commit SHA as in the approve job
           path: dw-action      # must stay inside the workspace
           persist-credentials: false
-      - uses: actions/download-artifact@v4     # a tag: pin its commit SHA
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: dist
           path: dist/
-      - uses: actions/download-artifact@v4     # a tag: pin its commit SHA
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: release-receipt
           path: release-receipt/
@@ -277,13 +283,13 @@ jobs:
       rid: ${{ steps.dw.outputs.rid }}
       nonce: ${{ steps.dw.outputs.nonce }}     # the publish job checks that the receipt answers this run's request
     steps:
-      - uses: actions/download-artifact@v4     # a tag: pin its commit SHA (none verified by us yet)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: dist
           path: dist/
       - id: dw
         # the full commit SHA from the release page (not a tag); the comment names the release for people and Dependabot
-        uses: sipkigroup/release-approval@<FULL-COMMIT-SHA>   # v1.0.0
+        uses: sipkigroup/release-approval@752a3cdb086766254afb1d7a4810657d50908b3a   # v1.0.0
         with:
           files: dist/*
           destination: pypi:YOUR-PACKAGE
@@ -294,23 +300,23 @@ jobs:
   publish:
     needs: approve
     runs-on: ubuntu-latest
-    environment: pypi
+    environment: pypi          # = Environment name of the trusted publisher on PyPI (Quick start, step 3)
     permissions:
       id-token: write          # PyPI trusted publishing
     steps:
-      - uses: actions/download-artifact@v4     # a tag: pin its commit SHA (none verified by us yet)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: dist
           path: dist/
-      - uses: actions/download-artifact@v4     # a tag: pin its commit SHA (none verified by us yet)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: release-receipt
           path: release-receipt/
       - name: The Action's hashed lock of the verifier (its own repository, at the commit pinned above)
-        uses: actions/checkout@v4     # a tag: pin its commit SHA (none verified by us yet; 22.12)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           repository: sipkigroup/release-approval
-          ref: <FULL-COMMIT-SHA>      # the same full commit SHA as in the approve job
+          ref: 752a3cdb086766254afb1d7a4810657d50908b3a      # the same full commit SHA as in the approve job
           path: dw-action     # must stay inside the workspace
           persist-credentials: false
       - name: The receipt still matches the files about to be uploaded
@@ -330,7 +336,7 @@ jobs:
           "$t/dw/$b/deus-witness-verify-release" "release-receipt/$RID.dwr" --owner-kid="$OWNER_KID" --nonce="$NONCE" \
             --repo="$GITHUB_REPOSITORY" --repo-id="$GITHUB_REPOSITORY_ID" --repo-owner-id="$GITHUB_REPOSITORY_OWNER_ID" \
             --ref="$GITHUB_REF" --sha="$GITHUB_SHA" --version="${GITHUB_REF_NAME#v}" --dest=pypi:YOUR-PACKAGE -- dist/*
-      - uses: pypa/gh-action-pypi-publish@release/v1     # pin a commit SHA
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086   # v1.14.3
 ```
 
 ## Pin the full commit SHA
@@ -356,6 +362,13 @@ commit SHA", docs.github.com, *Secure use reference*).
 
 Take the SHA from this repository, `sipkigroup/release-approval`, not from a fork: a fork's commit can be addressed through the
 same name. To upgrade, repeat with the new release and read its notes first.
+
+The other actions in these examples are pinned the same way, by a commit GitHub's API named on 23 December 2026, with the version
+as a comment. By the commit of the latest release: `actions/checkout` v7.0.1, `actions/upload-artifact` v7.0.2,
+`actions/setup-python` v7.1.0 and `pypa/gh-action-pypi-publish` v1.14.3. `actions/download-artifact` is pinned to v4.3.0, the
+latest v4 and the commit the tag `v4` named that day, not to the newer v8: v4 is what our runs used. Check each the same way
+before you copy it. The runs in [Tested so far](#tested-so-far) used checkout and upload-artifact at these commits and
+download-artifact as `v4`; the PyPI publish action has not been run by us.
 
 ## How the person approves
 
@@ -547,10 +560,17 @@ open: [THREAT-MODEL.md](THREAT-MODEL.md). To report a vulnerability: [SECURITY.m
 All on github.com, in private repositories, against the hosted server witness.sipkigroup.com, with the verifier installed from the
 action's hashed lock (`requirements-verify.txt`). The approver was an automated browser with a virtual passkey, using the pages a
 person uses (sign-up, `/approvers.html`, the Dashboard, the release page); not yet a real phone, and not yet a person who is not
-one of us. The action ran from a copy inside the test repository, not yet from its published address.
+one of us.
 
-- **Approve, on GitHub-hosted runners** (23 December 2026, deus-witness 0.2.124 and 0.2.125): `ubuntu-latest`, `macos-latest`
-  and `windows-latest`, each `RESULT: VALID` in the approve job and again in the publish job, and a GitHub Release made. The
+- **From its published address** (23 December 2026, server 0.2.225, deus-witness 0.2.127): the approve job named
+  `sipkigroup/release-approval` by a full commit SHA and GitHub downloaded it (no copy of the action in the test repository), and the publish job installed the verifier from `requirements-verify.txt` of the same commit. At `5e3c2ff1655b6f2b19747db024017910ffb2854e`:
+  `ubuntu-latest`, `macos-latest` and `windows-latest` each `RESULT: VALID` in approve and in publish and a GitHub Release made;
+  a file changed after the approval stopped the publish job on all three (`INVALID RELEASE_ARTIFACT_HASH`); Deny on ubuntu: no
+  receipt, publish skipped, no release. At v1.0.0 (`752a3cdb086766254afb1d7a4810657d50908b3a`, which differs from the commit above
+  only in README.md, SECURITY.md and THREAT-MODEL.md): approve on `ubuntu-latest`, `VALID`, the changed file refused. The release
+  appeared on the Dashboard 12 to 28 seconds after the step started.
+- **Approve, on GitHub-hosted runners**, earlier, from a copy of the action inside the test repository (23 December 2026,
+  deus-witness 0.2.124 and 0.2.125): `ubuntu-latest`, `macos-latest` and `windows-latest`, each `RESULT: VALID` in the approve job and again in the publish job, and a GitHub Release made. The
   release appeared on the approver's Dashboard under **Releases waiting for you** 14 to 28 seconds after the step started
   (once 42 seconds, on a slow Windows runner).
 - **A file changed after the approval**: the publish job's check said `RESULT: INVALID RELEASE_ARTIFACT_HASH`, the job failed, no

@@ -296,7 +296,11 @@ class PublicText(unittest.TestCase):
             text = f.read()
         for target in re.findall(r"\]\(([^)#:]+)\)", text):
             self.assertTrue(os.path.exists(os.path.join(ROOT, target)), target)
-        self.assertIn("uses: sipkigroup/release-approval@<FULL-COMMIT-SHA>", text)
+        # the examples name a released commit of this repository (or the placeholder, in the first release): never a tag or a branch
+        uses = re.findall(r"uses: sipkigroup/release-approval@(\S+)", text)
+        self.assertTrue(uses)
+        for ref in uses:
+            self.assertTrue(ref == "<FULL-COMMIT-SHA>" or re.fullmatch(r"[0-9a-f]{40}", ref), ref)
         self.assertFalse("Advanced → Add an agent" in text, "stale: the page has Create the CI agent")
 
 

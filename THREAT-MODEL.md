@@ -79,7 +79,12 @@ Not an asset here: the files' contents (we never receive them) and your registry
 (`server/app/gh_oidc.py`). Repository name, `repository_id`, `repository_owner_id`, `ref` and `sha` come from the token only. You
 trust GitHub completely for these facts: if GitHub's signing keys or its claims are wrong, so is every approval request. The token
 names the repository, not the workflow file, the job or the person's intent: any job in the repository that has `id-token: write`
-can ask. We do not check `workflow_ref`, `environment`, `ref_protected` or the event.
+can ask. We do not check `workflow_ref`, `environment` or `ref_protected`. The event is checked: a request is taken
+only from a run started by `push`, `workflow_dispatch`, `release` or `schedule`: events nobody without write access can cause (a
+scheduled run is started by GitHub from the workflow file of the default branch; nobody initiates it, so read such a request with
+the same care). `merge_group`, `repository_dispatch` and any other event are refused. A run started by
+`pull_request_target`, `issue_comment`, `issues`, `fork`, `watch` or `workflow_run` carries the same repository, default branch
+and commit in its token, and anyone can start one: it is refused (403 `RELEASE_EVENT`), nobody is asked and no limit is spent.
 
 **Our server.** Trusted to be available, to show the person the truth, to notify, and to keep metadata private. Not trusted to
 approve: a receipt needs a passkey signature under the anchor you pinned, and the runner checks that itself. Not trusted to manage
@@ -351,6 +356,7 @@ Open in the first text of this document (22 December 2026, tree `a7c46499`), fix
 | Per-address limits count an IPv6 /64 as one sender | T22 |
 | The session cookie gets the `__Host-` prefix; a Viewer or a pending invitee can be removed from the team (before, they kept reading the release journal); unused invitations can be listed and revoked | — |
 | Checking a receipt long after its window by the time-stamp instead of a time you name; checking one file of an approved set (specification revision 2.1, no signed byte changes) | T17 |
+| A request is taken only from a run started by `push`, `workflow_dispatch`, `release` or `schedule` (before: by any event, so a run a stranger starts with a pull request from a fork or a comment could ask as your default branch; found by us on 23 December 2026, section 5) | — |
 | Sign-in no longer signs the server's bytes; every approver is told of each approval and each change of the list; the verifier accepts a list of signing addresses (open only in part: a hostile server that serves a changed page is not stopped, see 8.7) | T9 |
 
 ## 10. Not examined
