@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
       - run: make dist                                   # your build
-      - uses: sipkigroup/release-approval@64dd86c5a65868db4d08ea325db333e563a88401   # the full commit SHA from the release page
+      - uses: sipkigroup/release-approval@12ee110cba59b775742ab782c085c29dad885454   # the full commit SHA from the release page
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -194,7 +194,7 @@ jobs:
           name: dist
           path: dist/
       - id: dw
-        uses: sipkigroup/release-approval@64dd86c5a65868db4d08ea325db333e563a88401   # the release you picked (Pin the full commit SHA)
+        uses: sipkigroup/release-approval@12ee110cba59b775742ab782c085c29dad885454   # the release you picked (Pin the full commit SHA)
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -211,7 +211,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           repository: sipkigroup/release-approval
-          ref: 64dd86c5a65868db4d08ea325db333e563a88401      # the same full commit SHA as in the approve job
+          ref: 12ee110cba59b775742ab782c085c29dad885454      # the same full commit SHA as in the approve job
           path: dw-action      # must stay inside the workspace
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
@@ -297,7 +297,7 @@ jobs:
           path: dist/
       - id: dw
         # the full commit SHA from the release page (not a tag); the comment names the release for people and Dependabot
-        uses: sipkigroup/release-approval@64dd86c5a65868db4d08ea325db333e563a88401   # v1.0.2
+        uses: sipkigroup/release-approval@12ee110cba59b775742ab782c085c29dad885454   # v1.0.3
         with:
           files: dist/*
           destination: pypi:YOUR-PACKAGE
@@ -324,7 +324,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           repository: sipkigroup/release-approval
-          ref: 64dd86c5a65868db4d08ea325db333e563a88401      # the same full commit SHA as in the approve job
+          ref: 12ee110cba59b775742ab782c085c29dad885454      # the same full commit SHA as in the approve job
           path: dw-action     # must stay inside the workspace
           persist-credentials: false
       - name: The receipt still matches the files about to be uploaded
