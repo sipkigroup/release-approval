@@ -594,29 +594,90 @@ Exit codes of the step (the publish step after it runs only on 0):
 
 ## Checking a receipt later (auditors)
 
-The simplest way: after you press Approve, the release page shows the whole command, with the anchor (the approver list your passkey
-signed into the approval) already in place, and the install line. The job log and summary say the same steps in words.
+An auditor, a customer or anybody who downloaded a release needs three things besides the receipt and the files. None of them may
+come from the receipt, from the `<rid>.json` next to it, or from our server:
 
-Install `deus-witness` (the release that contains `deus-witness-verify-release`) and download the `release-receipt` artifact and the
-files that were actually published. The command is the `check` value in `<rid>.json` (also in the job log), for example:
+| What | Where it comes from | What you believe by taking it |
+|---|---|---|
+| The anchor: `owner-kid` and/or `trust-head` | the publisher's own channel (below) | the publisher, through that channel |
+| The time to check at (`--at`) | the registry's record of the upload, such as `published_at` of a GitHub Release | the registry's clock |
+| The checker | PyPI files accepted only by the SHA-256 in `requirements-verify-min.txt` of this action at a commit SHA | the list as we wrote it on that day (THREAT-MODEL.md, T14) |
+
+### How the publisher shares the approver key
+
+A receipt carries its own approver list and the key that signed it, so anyone can make a receipt that is correct by its own word:
+a new passkey, a list naming it, a signature. With no anchor the checker says `RESULT: NOT PROVEN`, never `VALID`. The anchor is
+what the auditor trusts the publisher for, so it has to reach the auditor by a channel the publisher controls and the maker of a
+receipt does not (SPEC section 7, item 8: "A value read from the server that issued the receipt is not out of band"):
+
+- **A file in the repository**, for example `.github/release-approvers.json`, on a branch only the publisher can push to (branch
+  protection or a ruleset, required review, signed commits help). Its history shows every change of the key. Our example does this:
+  [`sipkigroup/release-approval-example`, `.github/release-approvers.json`](https://github.com/sipkigroup/release-approval-example/blob/main/.github/release-approvers.json).
+- **SECURITY.md or the README**, with the same protection.
+- **A signed tag or commit** that carries the value, for auditors who already trust the signing key.
+- **A contract or a letter** for one customer.
+
+Which value: `trust-head` (the *List fingerprint*, SHA-256 of one version of the signed approver list) is the anchor of the format
+(SPEC 4.1); with it, every approver of that list and of later versions signed by its members is accepted. A project with one
+approver may publish `owner-kid` too and the auditor passes both: then only that key is accepted. A project with two or more
+approvers publishes `trust-head` alone (`owner-kid` would refuse the others).
+
+Where the publisher gets the value: `/approvers.html`, under Details, once (trust on first use, THREAT-MODEL.md T6). A passkey on a
+phone does not show its thumbprint, so compare the value on two devices and networks before publishing it. After that the
+published file, not our page, is the source, and a change of key is a change of that file. What the auditor then believes is the
+channel: a file in a repository is as good as the account that can push to it.
+
+### The commands
+
+Install the checker from the hashed list of this action at the full commit SHA the publisher's workflow names in its `uses:`
+line (the release workflow is in their repository; the same commit installed the checker in the release job):
 
 ```bash
-deus-witness-verify-release ra_XXXXXXXXXXXXXXXX.dwr --owner-kid=<kid> \
-  --nonce=<nonce> --repo=OWNER/REPO --repo-id=<id> --repo-owner-id=<id> \
+SHA=PUT-THE-COMMIT-SHA-HERE   # the 40-hex commit after sipkigroup/release-approval@ in the publisher's workflow
+curl -fsSLO https://raw.githubusercontent.com/sipkigroup/release-approval/$SHA/requirements-verify-min.txt
+python3 -m venv v
+v/bin/pip install --no-deps --require-hashes --only-binary :all: -r requirements-verify-min.txt
+```
+
+`--no-deps` because the package also names the MCP proxy's dependencies, which the checker never imports; pip refuses a file or a
+package whose hash is not in the list. (Installing the package by name, without the list, also works, but then you trust whatever
+PyPI serves that day, and get about 33 packages instead of 7.)
+
+Download the receipt (`ra_XXXXXXXXXXXXXXXX.dwr`) and the files that were actually published. The command is the `check` value of
+`<rid>.json` (also in the job log, which outsiders cannot open), for example:
+
+```bash
+v/bin/deus-witness-verify-release ra_XXXXXXXXXXXXXXXX.dwr --trust-head=<from the publisher> --at=<unix time of the upload> \
+  --repo=OWNER/REPO --repo-id=<id> --repo-owner-id=<id> \
   --ref=refs/tags/v1.2.0 --sha=<commit> --version=1.2.0 --dest=pypi:YOUR-PACKAGE -- your_package-1.2.0.tar.gz your_package-1.2.0-py3-none-any.whl
 ```
 
-Replace the anchor placeholder (`--owner-kid=PUT-YOUR-KID-HERE` in `check`, `--owner-kid=<kid>` above) with the value you pinned
-yourself; do not take it from `<rid>.json`. The check runs offline. The last line is `RESULT: VALID` (exit 0), `RESULT: INVALID
-<reason>` (exit 1) or `RESULT: NOT PROVEN` (exit 3: no anchor given, so who signed is not established); exit 64 is a wrong argument
-(for example the placeholder left in: `--owner-kid: 64 hex characters`, and nothing is checked). Releases of this step up to
-v1.0.1 print the placeholder as `--trust-head=<hash>|--owner-kid=<kid>`: do not paste that line as it is, the shell reads `<` and
-`|` before the checker starts (`bash: hash: No such file or directory`). With `--owner-kid` alone, a line
-`registry: version N; NOT anchored (pin --trust-head ...)` above `RESULT: VALID` is expected: your passkey is the anchor, and
-`--trust-head` would pin the whole approver list too. `--at` is optional, though the usage line prints it among the others.
-Facts you leave out are printed as "not compared".
-Add `--seen-rid=<rid>` for every receipt you have already accepted to refuse reuse, and `--at=<unix time>` to check at the time of
-the publish rather than now.
+Put in the anchor you got from the publisher (`--trust-head`, `--owner-kid`, or both; `check` carries a placeholder,
+`--owner-kid=PUT-YOUR-KID-HERE`). The commit of a tag is GitHub's to tell (`git ls-remote https://github.com/OWNER/REPO
+refs/tags/v1.2.0`). The check runs offline. The last line is `RESULT: VALID` (exit 0), `RESULT: INVALID <reason>` (exit 1) or
+`RESULT: NOT PROVEN` (exit 3: no anchor given, so who signed is not established); exit 64 is a wrong argument (for example the
+placeholder left in: `--owner-kid: 64 hex characters`, and nothing is checked). Releases of this step up to v1.0.1 print the
+placeholder as `--trust-head=<hash>|--owner-kid=<kid>`: do not paste that line as it is, the shell reads `<` and `|` before the
+checker starts. With `--owner-kid` alone, a line `registry: version N; NOT anchored (pin --trust-head ...)` above `RESULT: VALID`
+is expected. Facts you leave out are printed as "not compared". Leave out `--nonce` as an auditor: it is the release job's own
+request, and the value in `<rid>.json` proves nothing to you (the checker then says `this run: NOT checked`). Add
+`--seen-rid=<rid>` for every receipt you have already accepted to refuse reuse.
+
+### `--at`: needed after the approval's window, and what it rests on
+
+An approval is valid for a window (an hour by default), and the window is signed. Without `--at` the checker uses your computer's
+clock, so any check after the window ends with `RESULT: INVALID RELEASE_EXPIRED`, on an honest release: the window has passed,
+nothing was forged. An audit therefore always gives `--at`, and the moment to give is the one the registry recorded for the upload
+(a GitHub Release's `published_at`, a PyPI file's upload time). `VALID` then says that the files published at that moment are the
+ones approved and that the moment is inside the window, as far as you believe the registry's clock.
+
+What it does not say: when the passkey signed. Our server puts no time-stamp from an outside authority into receipts today, so the
+checker prints `--at: a time you named, not proven` and `APPROVAL_TIMELINESS_UNPROVEN` whatever time you give; the `at` of
+`<rid>.json` is our server's word. Whoever holds an approver's key can sign a payload with any window. That the approval came
+before the release, and not later with a window in the past, rests on the publisher and on us (SPEC section 7, item 6).
+
+The publisher's way: after you press Approve, the release page shows the whole command with the list your passkey signed already
+in place; that is for you, the approver, not for an outsider, who takes the anchor from your channel.
 
 ## What the step checks
 
