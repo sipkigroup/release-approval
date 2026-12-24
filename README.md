@@ -3,7 +3,18 @@
 **Your release workflow stops until a person approves the exact files with a passkey, and it keeps a signed receipt that anyone
 can check.**
 
-**Protection or a record? Both, with one limit.** The step stops *your workflow*: without the signature of a person on your list over these
+**What it is for.** Showing who approved each release: your customer accepting a release, or an auditor asking "who said yes to
+these bytes". The approver's passkey signs the list of the exact files (SHA-256 and size), the version, the commit and the
+destination while your workflow waits. The receipt carries the passkey's own WebAuthn signature, not a statement of ours, and
+whoever holds it checks it offline, without our server, against the approver keys *they* chose to trust.
+
+**Not supply-chain protection on its own.** If the code or the build is poisoned before the files are hashed, the person approves
+the poisoned files; an upload made with a stolen registry token, or from outside the workflow, never meets the step. A real case,
+step by step: [the ultralytics attack on PyPI](https://witness.sipkigroup.com/compare/ultralytics-pypi-github-actions-attack.html).
+Use it next to Trusted Publishing and build provenance (SLSA), not instead of them: they say which workflow published and how the
+files were built; the receipt adds whose passkey signed which files.
+
+**It also stops your workflow, with one limit.** The step stops *your workflow*: without the signature of a person on your list over these
 exact files it fails, and the publish step after it does not run; the receipt shows that approval to anyone, offline. The limit: it is not a gate
 GitHub enforces. Whoever can change the workflow file, or push a release tag on a commit that carries another workflow file, can
 publish without the step. Such a release has no receipt signed by your list: attach the receipt to every release (the examples
