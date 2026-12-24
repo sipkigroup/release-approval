@@ -3,8 +3,8 @@
 **Your release workflow stops until a person approves the exact files with a passkey, and it keeps a signed receipt that anyone
 can check.**
 
-**Protection or a record? Both, with one limit.** The step stops *your workflow*: nothing after it runs without the signature of a
-person on your list over these exact files, and the receipt shows that approval to anyone, offline. The limit: it is not a gate
+**Protection or a record? Both, with one limit.** The step stops *your workflow*: without the signature of a person on your list over these
+exact files it fails, and the publish step after it does not run; the receipt shows that approval to anyone, offline. The limit: it is not a gate
 GitHub enforces. Whoever can change the workflow file, or push a release tag on a commit that carries another workflow file, can
 publish without the step. Such a release has no receipt signed by your list: attach the receipt to every release (the examples
 do) and its absence is there for anyone to see. To make going around the step hard, not only visible, turn on GitHub's own rules
@@ -20,7 +20,8 @@ public or private repository, on any GitHub plan.
 2. A person on your approver list opens the link, sees every file (name, size, SHA-256), version and destination, and approves with
    Touch ID / Face ID, or denies.
 3. Approved: the step checks the signed receipt against the same files, keeps it as an artifact, and the next step publishes.
-   Denied, no answer in time, or a receipt that does not match: the step fails and nothing after it runs.
+   Denied, no answer in time, or a receipt that does not match: the step fails and the publish step does not run
+   (unless you mark it `if: always()`: don't, see [When it is not approved](#when-it-is-not-approved)).
 
 On Windows the passkey is Windows Hello (PIN, fingerprint or face), a phone or a security key: the pages take any passkey that
 verifies the user and signs with ES256 (P-256), and do not limit which device holds it. We have not yet run an approval with
@@ -52,7 +53,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
         with: { name: dist, path: dist/ }
-      - uses: sipkigroup/release-approval@12ee110cba59b775742ab782c085c29dad885454   # the full commit SHA from the release page
+      - uses: sipkigroup/release-approval@12cb17715e1821998cc4c44d81f44e748f4674ff   # the full commit SHA from the release page
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -64,12 +65,12 @@ jobs:
 
 **What it does not do.** Beyond not being a gate (above): it does not prove the files were built from the commit (that is build
 provenance) or that they are safe. It depends on our server for every new approval (no uptime promise; if it is down the step fails
-and nothing is published). Receipts you hold check offline with an Apache-2.0 verifier.
+and the publish step does not run). Receipts you hold check offline with an Apache-2.0 verifier.
 Details: [What it does not prove](#what-it-does-not-prove), [THREAT-MODEL.md](THREAT-MODEL.md).
 
 Run end to end so far with `github-releases:` (see [Tested so far](#tested-so-far)) and once with `ghcr:` (a private package, see
-[Works with](#works-with-goreleaser-semantic-release-changesets-release-please-ghcr)); `pypi:` and `npm:` are accepted but not
-yet run against a real registry. The first run of a new repository fails on purpose (exit 4) until you sign your approver list
+[Works with](#works-with-goreleaser-semantic-release-changesets-release-please-ghcr)); `npm:` was run once on GitHub
+Packages (npm.pkg.github.com, a private package), not on registry.npmjs.org; `pypi:` is accepted but not yet run against PyPI. The first run of a new repository fails on purpose (exit 4) until you sign your approver list
 ([Quick start](#quick-start)).
 
 ## Next to GitHub's required reviewers
@@ -164,7 +165,8 @@ account: `/signup.html`) and open [`/approvers.html`](https://witness.sipkigroup
 
 **2. Copy the workflow.** Section 3 of the same page (*3. Your workflow*) has the whole workflow file under **Set up GitHub Actions:
 the workflow file** (press it to open; **Step only** gives just the step), with your `agent` and `owner-kid` (the public ID of your
-signing passkey, not a secret) already written in, so it needs no repository variables. Type your files and destination (for a
+signing passkey, not a secret; for a list of two or more approvers the file carries `trust-head`, the list's fingerprint,
+in its place) already written in, so it needs no repository variables. Type your files and destination (for a
 GitHub Release: `github-releases:OWNER/REPO`, and the file then ends with `gh release create`), press **Copy workflow file**, and
 save it as `.github/workflows/release.yml` (the step alone goes into the job that
 publishes, right before the publish step). The page fills in the full commit SHA of a release of this action in its
@@ -249,7 +251,7 @@ jobs:
         with:
           name: dist
           path: dist/
-      - uses: sipkigroup/release-approval@12ee110cba59b775742ab782c085c29dad885454   # the release you picked (Pin the full commit SHA)
+      - uses: sipkigroup/release-approval@12cb17715e1821998cc4c44d81f44e748f4674ff   # the release you picked (Pin the full commit SHA)
         with:
           files: dist/*
           destination: github-releases:${{ github.repository }}
@@ -323,7 +325,7 @@ jobs:
           path: dist/
       - id: dw
         # the full commit SHA from the release page (not a tag); the comment names the release for people and Dependabot
-        uses: sipkigroup/release-approval@12ee110cba59b775742ab782c085c29dad885454   # v1.0.3
+        uses: sipkigroup/release-approval@12cb17715e1821998cc4c44d81f44e748f4674ff   # v1.0.4
         with:
           files: dist/*
           destination: pypi:YOUR-PACKAGE
@@ -350,7 +352,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           repository: sipkigroup/release-approval
-          ref: 12ee110cba59b775742ab782c085c29dad885454      # the same full commit SHA as in the approve job
+          ref: 12cb17715e1821998cc4c44d81f44e748f4674ff      # the same full commit SHA as in the approve job
           path: dw-action     # must stay inside the workspace
           persist-credentials: false
       - name: The receipt still matches the files about to be uploaded
@@ -449,6 +451,17 @@ receipt). The PyPI publish action has not been run by us.
 `owner-kid` and `trust-head` are the *anchor*: who you accept as approver. Take them from `/approvers.html` once, keep them in the
 workflow or in repository variables, never from a receipt or from the server at release time.
 
+**Two or more approvers: give `trust-head`, and no `owner-kid`.** `owner-kid` accepts only the passkeys it names, and it is
+checked first: an approval by anybody else on your list ends with `RESULT: INVALID RELEASE_OWNER_KID`, also when `trust-head`
+stands next to it. With `trust-head` alone every approver of the signed list is accepted, and a later version of the list counts
+when enough members of the version before signed it. In the examples of this page replace
+`owner-kid: ${{ vars.DW_OWNER_KID }}` with `trust-head: ${{ vars.DW_TRUST_HEAD }}` (a repository variable holding the *List
+fingerprint*), and in a publish job that checks the receipt again, `--owner-kid="$OWNER_KID"` with `--trust-head="$TRUST_HEAD"`.
+If your workflow file carries `owner-kid` and your list has two or more approvers, change it by hand as above, wherever the
+file came from. After a key is revoked `/approvers.html` tells you to pin the new fingerprint. Run by us on 24 December 2026 (UTC) with two approvers, v1.0.3 against the hosted
+server, both of them automated browsers: with `owner-kid` of the first approver the second one's approval was refused as above
+(with and without `trust-head` beside it); with `trust-head` alone it was `RESULT: VALID` and the release was made.
+
 ## Outputs
 
 | Output | Value |
@@ -504,16 +517,49 @@ and with one approved file changed in the publish job, `INVALID RELEASE_ARTIFACT
 | softprops/action-gh-release v3.1.0 | As it is: give it the approved files and `release-receipt/*` after the check. | None found. |
 | goreleaser v2.20.7 | Build job: `goreleaser release --clean --skip=publish`. Approve `dist/*.tar.gz` and `dist/checksums.txt`. Publish job: check the receipt, then `gh release create` with those files. | goreleaser does not publish here, so its own publishers (Homebrew, Docker and the rest) are not used. |
 | semantic-release 26.0.3 | Plan job: `semantic-release --dry-run`, where a `verifyReleaseCmd` (`@semantic-release/exec`) writes the next version to a file. Build with that version, approve with `version:`. Publish job: check the receipt, then `semantic-release` for real; `@semantic-release/github` takes `dist/*` and `release-receipt/*` as assets, and the same `verifyReleaseCmd` refuses any version but the approved one. | semantic-release 26.0.3 requires Node ≥ 26.13 (its `engines` field); the run used `actions/setup-node` with `node-version: "26"`. The refusal when a commit lands between the plan and the publish job was not run on a runner. The release notes and the tag are not part of the approval. |
-| changesets (cli 3.2.0, action v2.2.0) | After the "Version Packages" pull request is merged: `npm pack --pack-destination dist`, approve the `.tgz`, check the receipt, then a tag and a GitHub Release with that file. | Run without an upload to npm. With one, the last step would be `npm publish dist/NAME-VERSION.tgz` (the approved bytes), not `changeset publish`, which packs again. |
+| changesets (cli 3.2.0, action v2.2.0) | After the "Version Packages" pull request is merged: `npm pack --pack-destination dist`, approve the `.tgz`, check the receipt, then a tag and a GitHub Release with that file. | Run without an upload to npm. With one, the last step would be `npm publish ./dist/NAME-VERSION.tgz --ignore-scripts` (the approved bytes; without the leading `./` npm reads `dist/NAME.tgz` as a GitHub `owner/repo` and fails), not `changeset publish`, which packs again. |
 | release-please v5.0.4 | `"draft": true` in its config, so it opens the release as a draft. Build, approve, check the receipt, then `gh release upload` and `gh release edit --draft=false`. | The notes and the tag name are not part of the approval (files only). The draft exists before the approval; people with write access see it. |
 | ghcr.io (a private package) | Build job: `docker buildx build --output type=oci,dest=img.tar` (one platform, `--provenance=false --sbom=false`); take the image manifest out of the archive as `image-manifest.json` and approve it with `destination: ghcr:OWNER/IMAGE`. Publish job: take the manifest again **from the archive about to be pushed**, check the receipt over it, `skopeo copy --preserve-digests oci-archive:img.tar docker://ghcr.io/OWNER/IMAGE:TAG`, then compare the digest the registry serves with the approved one. | Nothing reaches the registry before the approval. Run for a single-platform image only. |
+| npm on GitHub Packages (npm.pkg.github.com, a private package; run on 23 December 2026 with v1.0.4) | Build job: `npm pack --ignore-scripts --pack-destination dist`. Approve the `.tgz` with `destination: npm:@SCOPE/NAME`. Publish job: check the receipt over the `.tgz` about to be published, `npm publish ./dist/FILE.tgz --ignore-scripts`, then compare the `dist.shasum` the registry serves with the file. The lines are [below](#npm-github-packages). | Run once approved and once with the `.tgz` swapped before the check (refused, `npm publish` not started, the version absent from the registry). Not run on registry.npmjs.org. The receipt names "npm" and the package, not the registry's address: the same receipt fits either registry. |
 
 In every recipe the check of the receipt and the upload are steps of one job, so the time between them is still open
 ([What it does not prove](#what-it-does-not-prove)).
 
+### npm (GitHub Packages)
+
+What differs from the [PyPI example](#full-example-github-hosted-runners-pypi): the approve job names the package, and the
+publish job ends with these lines (after the same check of the receipt, with `--dest="npm:@SCOPE/NAME"`).
+
+```yaml
+  # approve job, the step's input:
+          destination: npm:@SCOPE/NAME       # the name in package.json; SCOPE is the owner of the repository, in lower case
+
+  # publish job:
+    permissions:
+      contents: read
+      packages: write          # lets the job's GITHUB_TOKEN publish to GitHub Packages
+    steps:
+      # ... download dist/ and release-receipt/, check the receipt over dist/* as in the PyPI example ...
+      - run: |
+          printf '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}\n@SCOPE:registry=https://npm.pkg.github.com\n' > "$RUNNER_TEMP/npmrc"
+          npm publish ./dist/*.tgz --registry https://npm.pkg.github.com --ignore-scripts --userconfig "$RUNNER_TEMP/npmrc"
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+```
+
+- In our run `package.json` had `"repository"` set to this repository's URL and the package's scope was the repository's
+  owner: GitHub Packages takes scoped packages only, and `"repository"` links the package to the repository whose
+  `GITHUB_TOKEN` publishes it. We did not try without them.
+- Publish the approved file (`npm publish ./dist/FILE.tgz`), never `npm publish` from the project folder: that packs again,
+  and the new bytes are not the approved ones. `--ignore-scripts` keeps lifecycle scripts from running in the publish job.
+- Build with `npm pack --ignore-scripts --pack-destination dist`; exactly one `.tgz` must be in `dist/`.
+
 ## When it is not approved
 
-The step fails (exit 1) and the job stops; the publish step after it does not run. The job summary says why:
+The step fails (exit 1) and the publish step after it does not run. GitHub runs a later step only while the steps before it
+succeeded, unless that step is marked `if: always()`, `if: failure()` or `if: ${{ !cancelled() }}`, or the failed step carries
+`continue-on-error: true`; the same goes for a job that `needs:` this one. Put none of these on the approval step or on
+anything that publishes. The job summary says why the step failed:
 
 - `denied`: the person pressed Deny;
 - `expired` or `deadline`: nobody decided within `ttl`;
@@ -679,7 +725,8 @@ was first run on 23 December, and it did not release (the first bullet).
   another nonce, a reused request id, another repository id and another approver key, each with its own reason; `NOT PROVEN`
   without an anchor.
 
-Not run yet: a publish to PyPI or npm, and a time-stamp authority (`tsa-roots`). ghcr was run once, for a private package
+Not run yet: a publish to PyPI, a publish to registry.npmjs.org, and a time-stamp authority (`tsa-roots`). npm was run once on
+GitHub Packages (npm.pkg.github.com, a private package) and ghcr once, for a private package
 (the table in [Works with](#works-with-goreleaser-semantic-release-changesets-release-please-ghcr)). Denied and expired on `windows-latest`
 were not run (the same code waits there).
 

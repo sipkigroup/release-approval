@@ -17,7 +17,8 @@ and what is still open. Where a defence is weaker than it sounds, the last colum
   and nobody decided (ubuntu, macOS), the limit of one repository, and a first-time publisher's path by the README (the first run
   ends with code 4). In every run the approver was an automated browser with a virtual passkey, and the step ran from a copy in the
   test repository. Not yet: a real phone as the approver, a person who is not one of us, a live time-stamp authority, an upload to
-  PyPI, npm or ghcr (README, *Tested so far*).
+  PyPI or to registry.npmjs.org (README, *Tested so far*). ghcr and npm on GitHub Packages (npm.pkg.github.com) were each run
+  once, with a private package (README, *Works with*).
 - **The hosted server stamps no time.** `witness.sipkigroup.com` runs with `DW_RELEASE_TSA=off`: it asks no time-stamp authority,
   and its receipts carry no RFC 3161 token. Every sentence below about a time-stamp describes what the format and the verifier can
   do and what a server with the default setting does, not what receipts of the hosted service hold today (rows T17, 8.2).
@@ -361,8 +362,8 @@ Open in the first text of this document (22 December 2026, tree `a7c46499`), fix
 
 ## 10. Not examined
 
-- A real phone as the approver, a person who is not one of us, a live time-stamp authority, an upload to PyPI, npm or ghcr
-  (section 1).
+- A real phone as the approver, a person who is not one of us, a live time-stamp authority, an upload to PyPI or to
+  registry.npmjs.org (section 1).
 - How Telegram, Slack and mail clients render a repository name that looks like a link.
 - The server's clock being set back.
 - The account system of the hosted service (sign-in, recovery codes, team roles) beyond the places where it meets release approval.
@@ -370,6 +371,9 @@ Open in the first text of this document (22 December 2026, tree `a7c46499`), fix
   sign it in.
 - Denial of service by volume.
 - Registries other than by their names: "pypi", "npm", "ghcr" and "github-releases" are labels a person reads, not integrations.
+  **The receipt does not name the registry's address.** `npm:@SCOPE/NAME` fits registry.npmjs.org and npm.pkg.github.com alike
+  (and any other npm registry): an approval given for one is accepted by the verifier for the other. Which registry the bytes go
+  to is decided by your publish command and its credential, not by the receipt.
 
 ## 11. If you adopt it anyway
 
