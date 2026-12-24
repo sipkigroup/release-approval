@@ -314,6 +314,11 @@ def b64u_dec(s):
 
 # ---------------------------------------------------------------- the run
 
+# What the step says when the server reports that no approver has notifications on
+NOBODY_TOLD = ("Nobody was notified: no approver of this repository has notifications on. Send this link to an approver now, "
+               "or the request expires. To be told next time: open the link, sign in, press \"Tell me when a release waits\".")
+
+
 def summary(lines):
     env_file("GITHUB_STEP_SUMMARY", "\n".join(lines) + "\n")
 
@@ -410,8 +415,16 @@ def run(a):
     # GitHub renders the job summary only AFTER this step ends, and the step waits for the person: the link must
     # be in the log, which GitHub streams while the step runs (one plain line, the first thing said after the request)
     log("Approve or deny this release (Deus Witness, passkey): %s" % esc(link))
+    # The server says how many approvers have a way to be told (a push device or a working channel). 0 = nobody learns that this
+    # run waits: said in plain words, at once, while the step waits (an absent or odd value from an older server: nothing said)
+    told = j.get("told")
+    nobody = isinstance(told, int) and not isinstance(told, bool) and told == 0
+    if nobody:
+        log(NOBODY_TOLD)
+        annotate("warning", NOBODY_TOLD + " " + link)
     annotate("notice", "release %s %s -> %s:%s waits for approval: %s" % (rid, version, dest["registry"], dest["name"], link))
-    summary(["### Release approval needed", "", "**[Approve or deny %s](%s)** (Deus Witness, passkey)" % (rid, link), "",
+    summary(["### Release approval needed", "", "**[Approve or deny %s](%s)** (Deus Witness, passkey)" % (rid, link), ""] +
+            (["> " + NOBODY_TOLD, ""] if nobody else []) + [
              "Version `%s` -> `%s:%s`, %d file(s):" % (span(version), span(dest["registry"]), span(dest["name"]), len(files)), ""] +
             ["- `%s` sha256 `%s` (%d bytes)" % (span(f["name"]), f["sha256"], f["size"]) for f in files] +
             ["", "This run: nonce `%s`, repository id `%s`, owner id `%s` (the approval must carry this nonce)." % ((nonce,) + ids)] +

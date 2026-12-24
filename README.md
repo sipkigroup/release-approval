@@ -1,9 +1,17 @@
 # Deus Witness release approval (GitHub Action)
 
-**Require a human approval before a release: a person approves the exact files with a passkey, then your workflow publishes.**
+**Your release workflow stops until a person approves the exact files with a passkey, and it keeps a signed receipt that anyone
+can check.**
+
+**Protection or a record? Both, with one limit.** The step stops *your workflow*: nothing after it runs without the signature of a
+person on your list over these exact files, and the receipt shows that approval to anyone, offline. The limit: it is not a gate
+GitHub enforces. Whoever can change the workflow file, or push a release tag on a commit that carries another workflow file, can
+publish without the step. Such a release has no receipt signed by your list: attach the receipt to every release (the examples
+do) and its absence is there for anyone to see. To make going around the step hard, not only visible, turn on GitHub's own rules
+with it: [Close the way around with GitHub's rules](#close-the-way-around-with-githubs-rules).
 
 **Status (23 December 2026): early preview.** No outside users yet, and no outside audit (every attack so far was run by us:
-[THREAT-MODEL.md](THREAT-MODEL.md)). It is not a gate GitHub enforces: whoever edits the workflow can remove the step.
+[THREAT-MODEL.md](THREAT-MODEL.md)).
 
 For maintainers who publish from GitHub Actions (GitHub Releases, PyPI, npm, ghcr) and want a named person to say yes first, in a
 public or private repository, on any GitHub plan.
@@ -13,6 +21,17 @@ public or private repository, on any GitHub plan.
    Touch ID / Face ID, or denies.
 3. Approved: the step checks the signed receipt against the same files, keeps it as an artifact, and the next step publishes.
    Denied, no answer in time, or a receipt that does not match: the step fails and nothing after it runs.
+
+On Windows the passkey is Windows Hello (PIN, fingerprint or face), a phone or a security key: the pages take any passkey that
+verifies the user and signs with ES256 (P-256), and do not limit which device holds it. We have not yet run an approval with
+Windows Hello ourselves.
+
+**To start:**
+
+1. Create an account at [witness.sipkigroup.com](https://witness.sipkigroup.com/signup.html) (passkey).
+2. On [`/approvers.html`](https://witness.sipkigroup.com/approvers.html) press **Connect GitHub Actions** and copy the workflow
+   file the page gives: it is the file below with your two IDs written in.
+3. Push a tag. The first run fails on purpose; sign your approver list and re-run ([Quick start](#quick-start)).
 
 ```yaml
 on: { push: { tags: ["v*"] } }
@@ -31,7 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: write, id-token: write }    # id-token: GitHub tells Witness who asks
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
         with: { name: dist, path: dist/ }
       - uses: sipkigroup/release-approval@12ee110cba59b775742ab782c085c29dad885454   # the full commit SHA from the release page
         with:
@@ -72,6 +91,33 @@ environment. Use it if it is enough for you; the two can run together (`environm
 
 Publishing to npm or PyPI, or using a manual approval job in another CI? npm's staged publishing, PyPI and GitLab's deployment
 approvals are compared, with quotes from their documentation, on [the comparison page](https://witness.sipkigroup.com/compare/release-approval.html).
+
+## Close the way around with GitHub's rules
+
+The step is a line in your workflow file. These GitHub settings decide who can take it out, or start a release from a commit that
+does not have it. They are GitHub's own, described here from GitHub Docs (*About rulesets*, *Available rules for rulesets*,
+*Deployments and environments*, read on 23 December 2026). We have not yet run the step together with them.
+
+1. **The workflow file on the default branch.** A branch ruleset on the default branch with *Require a pull request before
+   merging* and a required approval; with a `CODEOWNERS` line for `.github/workflows/`, also *Require review from Code Owners*.
+   A change of the workflow then needs a second person and leaves a pull request.
+2. **Release tags.** A tag ruleset on `v*` with *Restrict creations*, *Restrict updates* and *Restrict deletions*: only the people
+   on its bypass list create or move a release tag. A tag can still point at any commit, also one on a side branch whose workflow
+   file has no step, so keep that list short.
+3. **Workflow files on every branch** (private and internal repositories on GitHub Team or Enterprise Cloud). A push ruleset with
+   *Restrict file paths* for `.github/workflows/**`: a push with a commit that changes a workflow file is refused, whatever the
+   branch, unless it comes from the bypass list. This is the rule that closes the side-branch way of point 2.
+
+Plans, as GitHub Docs states them: rulesets are available in public repositories on GitHub Free, and in public and private
+repositories on GitHub Pro, GitHub Team and GitHub Enterprise Cloud; push rulesets only in private and internal repositories, on
+Team and Enterprise Cloud. Where point 3 is not available (a public repository, or Free and Pro), the nearest control is an
+environment on the publish job with *Deployment branches and tags* limited to your release tags (public repositories on every
+plan, private ones on Pro and Team), and for PyPI the trusted publisher that names this workflow file and that environment
+([Quick start](#quick-start), step 3).
+
+We do not list *required status checks*: we have not found a way for them to demand this step of a release that a tag starts, and
+have not tested one. A repository administrator can still change all of these rules. What stays then is the receipt: a release
+without one was not approved by anyone on your list.
 
 ## Cost, who you trust, and if our server is down
 
@@ -198,7 +244,7 @@ jobs:
       id-token: write          # GitHub's OIDC token names this repository, ref and commit to Deus Witness
       contents: write          # gh release create
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
         with:
           name: dist
           path: dist/
@@ -224,8 +270,8 @@ The job does not check out your repository, so `gh release create` is told which
 signs in with `GH_TOKEN` (the job's own token, `contents: write`). Without `--repo` it stops with `fatal: not a git repository`, and
 nothing is released.
 
-The download step (`download-artifact`, v4) prints a yellow notice on every run ("Node.js 20 is deprecated"); it is a notice, the
-step works. Pin a newer release by its full commit SHA if you prefer; our runs so far used v4.
+The download step is `download-artifact` v8.0.2 (Node 24, the pair of `upload-artifact` v7). It stops the job when the downloaded
+file does not match the digest GitHub recorded at upload; older releases only warned.
 
 ## Full example (GitHub-hosted runners, PyPI)
 
@@ -270,7 +316,7 @@ jobs:
       rid: ${{ steps.dw.outputs.rid }}
       nonce: ${{ steps.dw.outputs.nonce }}     # the publish job checks that the receipt answers this run's request
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
         with:
           name: dist
           path: dist/
@@ -291,11 +337,11 @@ jobs:
     permissions:
       id-token: write          # PyPI trusted publishing
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
         with:
           name: dist
           path: dist/
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
         with:
           name: release-receipt
           path: release-receipt/
@@ -358,10 +404,11 @@ it names that release; the README inside the release's own tag still names the r
 
 The other actions in these examples are pinned the same way, by a commit GitHub's API named on 23 December 2026, with the version
 as a comment. By the commit of the latest release: `actions/checkout` v7.0.1, `actions/upload-artifact` v7.0.2,
-`actions/setup-python` v7.1.0 and `pypa/gh-action-pypi-publish` v1.14.3. `actions/download-artifact` is pinned to v4.3.0, the
-latest v4 and the commit the tag `v4` named that day, not to the newer v8: v4 is what our runs used. Check each the same way
-before you copy it. The runs in [Tested so far](#tested-so-far) used checkout and upload-artifact at these commits and
-download-artifact as `v4`; the PyPI publish action has not been run by us.
+`actions/setup-python` v7.1.0 and `pypa/gh-action-pypi-publish` v1.14.3. `actions/download-artifact` is pinned to v8.0.2, the
+commit the tag `v8` named that day. Check each the same way before you copy it. The runs in [Tested so far](#tested-so-far) used
+checkout and upload-artifact at these commits and download-artifact as `v4`; with download-artifact v8.0.2 we have one run so far
+(a private repository on a GitHub-hosted Ubuntu runner: build, upload with v7.0.2, download with v8.0.2, approve, verify the
+receipt). The PyPI publish action has not been run by us.
 
 ## How the person approves
 
@@ -369,7 +416,9 @@ download-artifact as `v4`; the PyPI publish action has not been run by us.
    `nonce` (16 bytes). The server takes repository, ref and commit from the token only.
 2. The log and the run's annotations show the link at once (`release ra_... waits for approval: <server>/release/<rid>`). The job
    summary (**Approve or deny ra_...**, the version, destination and every file with its SHA-256 and size, and the time after
-   which nothing is published) appears when the step ends.
+   which nothing is published) appears when the step ends. If no approver of the repository has notifications on (a phone or
+   browser with Web Push, or a channel such as Telegram or Slack), the step says so at once, in the log and as a warning:
+   `Nobody was notified`. Then send the link to an approver yourself. It counts who has a way to be told, not who received it.
 3. The approval page shows the release (repository, commit, files, destination, time left, who may approve). Approve needs Touch ID
    / Face ID; Deny needs nothing. Each release needs one approval from anyone on the list.
 4. The step polls every 5 seconds. On approval it takes the receipt once (the request becomes `used`), checks it, writes it and
