@@ -103,9 +103,10 @@ does not have it. They are GitHub's own, described here from GitHub Docs (*About
    A change of the workflow then needs a second person and leaves a pull request.
 2. **Release tags.** A tag ruleset on `v*` with *Restrict creations*, *Restrict updates* and *Restrict deletions*: only the people
    on its bypass list create or move a release tag. A tag can still point at any commit, also one on a side branch whose workflow
-   file has no step, so keep that list short.
+   file has no step, so keep that list short. A commit made before you added the step stays available to a tag as well, and no
+   push ruleset closes that way (point 3 closes only the side branch): the short bypass list is what guards it.
 3. **Workflow files on every branch** (private and internal repositories on GitHub Team or Enterprise Cloud). A push ruleset with
-   *Restrict file paths* for `.github/workflows/**`: a push with a commit that changes a workflow file is refused, whatever the
+   *Restrict file paths* for `.github/workflows/**/*`: a push with a commit that changes a workflow file is refused, whatever the
    branch, unless it comes from the bypass list. This is the rule that closes the side-branch way of point 2.
 
 Plans, as GitHub Docs states them: rulesets are available in public repositories on GitHub Free, and in public and private
